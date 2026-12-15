@@ -137,6 +137,40 @@ def test_a_thinking_model_is_told_not_to_think(monkeypatch):
     assert seen["think"] is False
 
 
+@pytest.mark.parametrize("model, switched_off", [
+    ("gemma4:26b", True), ("gemma3:12b", False)])
+def test_gemma4_reasoning_is_off_on_every_path(monkeypatch, model, switched_off):
+    """gemma4 reasons before it answers: 2.4 s a sentence against 0.24 s with
+    reasoning off, and the recap ran to the context limit and came back empty
+    (measured 2026-12-15). gemma3 does not reason, so it must not be sent the
+    flag. Each path builds its own request, so each one is checked."""
+    seen = {}
+
+    def respond(request):
+        seen.update(json.loads(request.content))
+        return httpx.Response(200, json={"message": {"content": "ok"},
+                                         "done": True})
+
+    transport = httpx.MockTransport(respond)
+    monkeypatch.setattr(srv, "ollama_client",
+                        lambda: httpx.AsyncClient(transport=transport,
+                                                  base_url="http://ollama.test"))
+    paths = {
+        "stream": lambda: srv.stream_translation(FakeWS(), 1, "Hallo",
+                                                 "de", "en", model),
+        "once": lambda: srv.translate_once("Hallo", "de", "en", model),
+        "gist": lambda: srv.fold_gist("", ["[DE] Hallo."], model),
+        "summary": lambda: srv.summarize(
+            {"items": [{"text": "Hallo", "source": "de"}], "model": model}),
+    }
+    for name, call in paths.items():
+        seen.clear()
+        asyncio.run(call())
+        assert seen["model"] == model, name
+        assert (seen.get("think") is False) == switched_off, name
+        assert ("think" in seen) == switched_off, name
+
+
 def test_a_prewarm_that_fails_leaves_the_model_unmarked(monkeypatch):
     """Prewarming is an optimization. If it fails the model must drop out of
     _prewarmed so the next call tries again instead of assuming a warm model."""

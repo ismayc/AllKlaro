@@ -419,6 +419,10 @@ OLLAMA_NUM_CTX = int(os.environ.get("ALLKLARO_NUM_CTX", "16384"))
 # ALLKLARO_MODEL also lets the integration suite benchmark any model:
 #   RUN_INTEGRATION=1 ALLKLARO_MODEL=<name> uv run pytest tests/test_integration.py
 DEFAULT_MODEL = os.environ.get("ALLKLARO_MODEL", "gemma3:12b")
+# Models that write a chain of thought unless the request says think: false.
+# Left on, it delays every card, and gemma4 can spend the whole context on it
+# and return nothing.
+REASONING_MODELS = ("qwen3", "deepseek-r1", "gpt-oss", "gemma4")
 GLOSSARY_PATH = Path(__file__).parent / "glossary.txt"
 DIALECTS_PATH = Path(__file__).parent / "dialects.txt"
 # Words the listener already knows. Every other lever tried on lag divides the
@@ -2177,7 +2181,7 @@ async def fold_gist(previous: str, lines: list[str], model: str) -> str | None:
         "options": {"temperature": 0.2, "num_ctx": OLLAMA_NUM_CTX},
         "keep_alive": "60m",
     }
-    if any(k in model.lower() for k in ("qwen3", "deepseek-r1", "gpt-oss")):
+    if any(k in model.lower() for k in REASONING_MODELS):
         body["think"] = False
     try:
         async with ollama_client() as client:
@@ -2209,7 +2213,7 @@ async def summarize(payload: dict):
         "options": {"temperature": 0.2, "num_ctx": OLLAMA_NUM_CTX},
         "keep_alive": "60m",
     }
-    if any(k in model.lower() for k in ("qwen3", "deepseek-r1", "gpt-oss")):
+    if any(k in model.lower() for k in REASONING_MODELS):
         body["think"] = False
     try:
         async with ollama_client() as client:
@@ -2495,7 +2499,7 @@ async def stream_translation(ws: WebSocket, uid: int, text: str, source: str,
         "keep_alive": "60m",
     }
     # Disable chain-of-thought on reasoning models so tokens are the translation.
-    if any(k in model.lower() for k in ("qwen3", "deepseek-r1", "gpt-oss")):
+    if any(k in model.lower() for k in REASONING_MODELS):
         payload["think"] = False
 
     collected: list[str] = []
@@ -2589,7 +2593,7 @@ async def translate_once(text: str, source: str, target: str, model: str,
         "options": {"temperature": 0.0, "num_ctx": OLLAMA_NUM_CTX},
         "keep_alive": "60m",
     }
-    if any(k in model.lower() for k in ("qwen3", "deepseek-r1", "gpt-oss")):
+    if any(k in model.lower() for k in REASONING_MODELS):
         body["think"] = False
     try:
         async with ollama_client() as client:
