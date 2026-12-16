@@ -377,6 +377,97 @@ def test_transcribe_partial_returns_the_models_text(parakeet_reset,
     assert model.calls == [("mel", model.preprocessor_config)]
 
 
+class _Decoded:
+    def __init__(self, n_tokens):
+        self.tokens = list(range(n_tokens))
+
+
+class _Opts:
+    def __init__(self, temperature):
+        self.temperature = temperature
+
+
+def fake_whisper_class(monkeypatch):
+    """A stand-in for mlx_whisper.whisper.Whisper whose decode returns as many
+    tokens as the mel says, so tests can drive the decode counter."""
+    import sys
+    import types
+
+    class FakeWhisper:
+        def decode(self, mel, options=None):  # noqa: ARG002
+            return [_Decoded(n) for n in mel] if isinstance(mel, list) \
+                else _Decoded(mel)
+
+    module = types.ModuleType("mlx_whisper.whisper")
+    module.Whisper = FakeWhisper
+    monkeypatch.setitem(sys.modules, "mlx_whisper.whisper", module)
+    return FakeWhisper
+
+
+def test_decode_counter_adds_passes_tokens_and_top_temperature(monkeypatch):
+    W = fake_whisper_class(monkeypatch)
+    srv.install_decode_counter(W)
+    srv.install_decode_counter(W)  # a second install must not count twice
+    stats = {"decode_passes": 0, "decode_tokens": 0, "decode_temp_max": 0.0}
+    monkeypatch.setattr(srv._decode_stats, "current", stats, raising=False)
+    w = W()
+    w.decode(5, _Opts(0.0))
+    w.decode(30, _Opts(0.6))
+    w.decode([2, 3], options=_Opts(0.2))  # batched: each result counts
+    w.decode(1)                    # no options: the library default, temp 0
+    assert stats == {"decode_passes": 5, "decode_tokens": 41,
+                     "decode_temp_max": 0.6}
+
+
+def test_decode_counter_ignores_threads_that_are_not_counting(monkeypatch):
+    W = fake_whisper_class(monkeypatch)
+    srv.install_decode_counter(W)
+    monkeypatch.setattr(srv._decode_stats, "current", None, raising=False)
+    assert len(W().decode(7, _Opts(0.0)).tokens) == 7
+
+
+def test_submit_transcribe_puts_decode_counts_in_the_timing(monkeypatch):
+    """A runaway ladder shows in the trace as many passes and tokens, so a
+    long decode_ms can be told apart from slow passes (2026-12-15, 35 s)."""
+    W = fake_whisper_class(monkeypatch)
+    srv.install_decode_counter(W)
+
+    def fake_transcribe(audio, language, prompt=None):
+        w = W()
+        for t, n in ((0.0, 4), (0.2, 30), (0.4, 30)):
+            w.decode(n, _Opts(t))
+        return {"text": ""}
+
+    monkeypatch.setattr(srv, "transcribe", fake_transcribe)
+
+    async def run():
+        timing = {}
+        await srv.submit_transcribe(asyncio.get_running_loop(),
+                                    np.zeros(16000, dtype=np.float32), "de",
+                                    timing=timing)
+        return timing
+
+    timing = asyncio.run(run())
+    assert timing["decode_passes"] == 3
+    assert timing["decode_tokens"] == 64
+    assert timing["decode_temp_max"] == 0.4
+    assert "decode_ms" in timing
+
+
+def test_submit_transcribe_adds_no_counts_when_nothing_decoded(monkeypatch):
+    monkeypatch.setattr(srv, "transcribe", lambda a, l, p=None: {"text": ""})
+
+    async def run():
+        timing = {}
+        await srv.submit_transcribe(asyncio.get_running_loop(),
+                                    np.zeros(1600, dtype=np.float32), None,
+                                    timing=timing)
+        return timing
+
+    timing = asyncio.run(run())
+    assert "decode_passes" not in timing and "decode_ms" in timing
+
+
 def test_transcribe_passes_the_prompt_and_language_to_whisper(monkeypatch):
     """The one place mlx_whisper is called. Stubbed everywhere else in the
     suite, so without this the argument names are never checked against a
@@ -388,6 +479,7 @@ def test_transcribe_passes_the_prompt_and_language_to_whisper(monkeypatch):
     module.transcribe = lambda audio, **kw: (seen.update(kw),
                                              {"text": "Hallo"})[1]
     monkeypatch.setitem(sys.modules, "mlx_whisper", module)
+    fake_whisper_class(monkeypatch)
     out = srv.transcribe(np.zeros(16000, dtype=np.float32), "de",
                          prompt="Vorher gesagt")
     assert out["text"] == "Hallo"
@@ -421,6 +513,7 @@ def test_whisper_token_cap_off_sends_no_limit(monkeypatch):
     module = types.ModuleType("mlx_whisper")
     module.transcribe = lambda audio, **kw: (seen.update(kw), {"text": ""})[1]
     monkeypatch.setitem(sys.modules, "mlx_whisper", module)
+    fake_whisper_class(monkeypatch)
     monkeypatch.setattr(srv, "WHISPER_TOKENS_PER_SEC", 0.0)
     assert srv.whisper_token_cap(32000) is None
     srv.transcribe(np.zeros(32000, dtype=np.float32), None)

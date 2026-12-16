@@ -424,6 +424,38 @@ def whisper_token_cap(n_samples: int) -> int | None:
     wanted = -(-n_samples * WHISPER_TOKENS_PER_SEC // SAMPLE_RATE)  # ceil
     return int(min(WHISPER_MAX_TOKENS, max(WHISPER_MIN_TOKENS, wanted)))
 
+
+# Per-chunk decode counts for the trace (decode_passes, decode_tokens,
+# decode_temp_max). One decode_ms can be many temperature passes, and on
+# 2026-12-15 a 35 s decode of a 2 s chunk could not be split into "many
+# runaway passes" or "slow passes under memory pressure" because nothing
+# counted them. The counter is per thread, so the partial worker's decodes
+# never land in a final card's numbers.
+_decode_stats = threading.local()
+
+
+def install_decode_counter(whisper_cls) -> None:
+    """Wrap `whisper_cls.decode` once so each pass adds to the calling
+    thread's counts, when that thread has started counting."""
+    if getattr(whisper_cls.decode, "_allklaro_counter", False):
+        return
+    orig = whisper_cls.decode
+
+    def counted(self, mel, *args, **kwargs):
+        result = orig(self, mel, *args, **kwargs)
+        stats = getattr(_decode_stats, "current", None)
+        if stats is not None:
+            options = args[0] if args else kwargs.get("options")
+            temp = float(getattr(options, "temperature", 0.0) or 0.0)
+            for r in result if isinstance(result, list) else [result]:
+                stats["decode_passes"] += 1
+                stats["decode_tokens"] += len(r.tokens)
+                stats["decode_temp_max"] = max(stats["decode_temp_max"], temp)
+        return result
+
+    counted._allklaro_counter = True
+    whisper_cls.decode = counted
+
 # Overridable so a benchmark can point the translation stage at a
 # fixed-latency stub (tools/fake_ollama.py). Measured on the real recording,
 # the live server's own spread — translate p50 2.9 s to 7.7 s across runs of
@@ -1446,7 +1478,9 @@ def transcribe_partial(audio: np.ndarray) -> str | None:
 def transcribe(audio: np.ndarray, language: str | None,
                prompt: str | None = None) -> dict:
     import mlx_whisper
+    from mlx_whisper.whisper import Whisper
 
+    install_decode_counter(Whisper)
     cap = whisper_token_cap(len(audio))
     return mlx_whisper.transcribe(
         audio,
@@ -1487,13 +1521,18 @@ def submit_transcribe(loop, audio: np.ndarray, language: str | None,
 
     def job():
         t_start = time.perf_counter()
+        stats = {"decode_passes": 0, "decode_tokens": 0, "decode_temp_max": 0.0}
+        _decode_stats.current = stats
         try:
             return transcribe(audio, language, prompt)
         finally:
+            _decode_stats.current = None
             if timing is not None:
                 now = time.perf_counter()
                 timing["queue_ms"] = int((t_start - t_submit) * 1000)
                 timing["decode_ms"] = int((now - t_start) * 1000)
+                if stats["decode_passes"]:
+                    timing.update(stats)
 
     fut = loop.run_in_executor(whisper_executor, job)
     fut.add_done_callback(_transcribe_finished)
