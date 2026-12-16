@@ -1,5 +1,8 @@
 """End-to-end WebSocket flow with Whisper and Ollama doubled out."""
 import json
+import time
+
+import pytest
 
 import server
 from conftest import (SILENCE_CHUNK, SPEECH_CHUNK, collect_until, speak,
@@ -1429,3 +1432,62 @@ def test_forced_mode_retry_keeps_the_pinned_language(client, stub_transcribe,
     assert (final["source"], final["target"]) == ("de", "en")
     assert stub_transcribe.calls[2]["language"] == "de"
     assert stub_transcribe.calls[2]["prompt"] is None
+
+
+# The retry guard: a retry is shown only when it shares a word with what the
+# preview model heard (see EMPTY_RETRY). The retry decode waits for the second
+# card's preview, so the guard always has the preview to compare.
+def _guarded_cards(client, stub_transcribe, stub_partial, monkeypatch, heard,
+                   retry):
+    stub_partial.text = heard
+
+    def transcribe(audio, language, prompt=None):
+        if prompt is None and len(stub_transcribe.calls) >= 2:
+            deadline = time.monotonic() + 5
+            while len(stub_partial.calls) < 2 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            time.sleep(0.05)       # let the loop store the preview first
+        return stub_transcribe(audio, language, prompt)
+
+    monkeypatch.setattr(server, "transcribe", transcribe)
+    return _two_cards(client, stub_transcribe, monkeypatch,
+                      {"text": "", "language": "en"}, retry)
+
+
+def test_retry_that_shares_no_word_with_the_preview_is_not_shown(
+        client, stub_transcribe, stub_partial, monkeypatch, trace_file):
+    msgs = _guarded_cards(client, stub_transcribe, stub_partial, monkeypatch,
+                          "Ja, genau.",
+                          {"text": "I am leaving now.", "language": "en"})
+    assert msgs[-1]["type"] == "discard"
+    rec = trace_records(trace_file)[-1]
+    assert rec["retry_unheard"] and "retry_kept" not in rec
+    assert rec["outcome"] == "discard_empty"
+
+
+def test_retry_with_an_empty_preview_is_not_shown(
+        client, stub_transcribe, stub_partial, monkeypatch):
+    msgs = _guarded_cards(client, stub_transcribe, stub_partial, monkeypatch,
+                          "", {"text": "I am leaving now.", "language": "en"})
+    assert msgs[-1]["type"] == "discard"
+
+
+def test_retry_that_shares_a_word_with_the_preview_is_shown(
+        client, stub_transcribe, stub_partial, monkeypatch, trace_file):
+    msgs = _guarded_cards(client, stub_transcribe, stub_partial, monkeypatch,
+                          "is the train late",
+                          {"text": "Is the train late?", "language": "en"})
+    final = next(m for m in msgs if m["type"] == "final")
+    assert final["text"].endswith("Is the train late?")
+    rec = trace_records(trace_file)[-1]
+    assert rec["retry_kept"] and "retry_unheard" not in rec
+
+
+@pytest.mark.parametrize("a, b, expected", [
+    ("Is the train late", "Is it late?", True),
+    ("MM", "mm.", True),
+    ("Mm", "I am leaving now.", False),
+    ("", "Hallo", False),
+])
+def test_shares_word(a, b, expected):
+    assert server.shares_word(a, b) is expected

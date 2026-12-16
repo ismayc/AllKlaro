@@ -145,6 +145,19 @@ AUTO_PROMPT_CONTEXT = (os.environ.get("ALLKLARO_AUTO_PROMPT_CONTEXT", "1")
 # junk). Cost: about 1 s of Whisper time per retry, 24 s over the hour.
 EMPTY_RETRY = (os.environ.get("ALLKLARO_EMPTY_RETRY", "1")
                not in ("0", "off", "false", "no"))
+# In the live pipeline (Whisper-only hour replay, 2026-12-16) the retry kept 31
+# cards, and about 5 of them were invented: a heard "Mm" became a full insult,
+# an empty preview became a whole sentence. Each of those 5 shared no word with
+# the preview text, and only 1 real card failed that test. So a retry is shown
+# only when it shares a word with what the preview model heard.
+
+
+def shares_word(a: str, b: str) -> bool:
+    """True when the two texts have at least one word in common."""
+    return bool(set(re.findall(r"\w+", a.lower()))
+                & set(re.findall(r"\w+", b.lower())))
+
+
 REFINE_MAX_AGE_SEC = 20.0
 # ...and the same for the translation backlog. `whisper_pending` says nothing
 # about how many utterances are waiting on Ollama, which is the queue the next
@@ -3077,6 +3090,9 @@ async def ws_endpoint(ws: WebSocket):
     # Last finalized utterance, for merging sentence fragments cut mid-pause.
     prev = None                      # {"uid","text","source","speaker","t_end"}
     recent_finals: deque = deque(maxlen=8)  # for cross-channel echo dedupe
+    # Preview text per utterance id ("" when the preview model heard nothing),
+    # for the empty-decode retry guard. A missing id means no preview ran.
+    heard_texts: dict[int, str] = {}
     # --- pipeline instrumentation (see trace() and the "stats" message) ---
     stats_on = False                 # client wants the live pipeline overlay
     in_flight = 0                    # utterances being transcribed/translated
@@ -3218,10 +3234,14 @@ async def ws_endpoint(ws: WebSocket):
                                                 None)
                 rtext = clean_transcript(retry)
                 rlang = lang_hint(mode) or retry.get("language", detected)
+                heard = heard_texts.get(my_uid)
                 if (rtext and not HALLUCINATION_RE.match(rtext)
                         and (not pair or rlang in pair)):
-                    meta["retry_kept"] = True
-                    text, result, detected = rtext, retry, rlang
+                    if heard is not None and not shares_word(heard, rtext):
+                        meta["retry_unheard"] = True
+                    else:
+                        meta["retry_kept"] = True
+                        text, result, detected = rtext, retry, rlang
                 meta["transcribe_ms"] = int((loop.time() - t0) * 1000)
             if not text or HALLUCINATION_RE.match(text):
                 meta["outcome"] = "discard_empty"
@@ -3417,6 +3437,7 @@ async def ws_endpoint(ws: WebSocket):
         finally:
             busy = False
             in_flight -= 1
+            heard_texts.pop(my_uid, None)
             # Age of this chunk's *last* word when its translation landed...
             # `t_card` is stamped when the card actually reaches the screen;
             # falling back to now covers the paths that never got that far.
@@ -3931,8 +3952,15 @@ async def ws_endpoint(ws: WebSocket):
         try:
             text = await loop.run_in_executor(partial_executor,
                                               transcribe_partial, audio)
+            if text is None:
+                return               # no preview model: nothing to compare
             text = clean_partial(text) if text else ""
-            if text and not HALLUCINATION_RE.match(text):
+            if HALLUCINATION_RE.match(text):
+                text = ""
+            # The card removes its own entry when it ends. A preview that lands
+            # after its card stays until the session closes: one short string.
+            heard_texts[my_uid] = text
+            if text:
                 await safe_send(ws, {"type": "heard", "id": my_uid,
                                      "text": text})
         except Exception:
