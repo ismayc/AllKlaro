@@ -51,6 +51,7 @@ const recapClose = document.getElementById("recapClose");
 const pipeline = document.getElementById("pipeline");
 const pauseSlider = document.getElementById("pause");
 const pauseVal = document.getElementById("pauseVal");
+let pauseChosen = false;   // true once the user has picked a pause value
 const exportBtn = document.getElementById("exportBtn");
 const ankiBtn = document.getElementById("ankiBtn");
 const clearBtn = document.getElementById("clearBtn");
@@ -112,6 +113,7 @@ function saveSettings() {
     names: namesChk.checked,
     gistCollapsed: gistPanel.classList.contains("collapsed"),
     pause: pauseSlider.value,
+    pauseSet: pauseChosen,
     pinnedSource,
     controlsHidden: controls.classList.contains("hidden"),
   }));
@@ -144,10 +146,21 @@ if (saved.address &&
     [...addressSel.options].some((o) => o.value === saved.address)) {
   addressSel.value = saved.address;
 }
-if (saved.pause) pauseSlider.value = saved.pause;
+// The default pause went from 700 to 400 ms (2026-12-16: on the real hour
+// recording, cards came about 0.3 s sooner with no judged quality loss). Old
+// saves stored the slider on every save, touched or not, so a saved "700"
+// says nothing about a choice; keep only a value the user actually picked.
+const OLD_PAUSE_DEFAULT = "700";
+function savedPause(s) {
+  if (!s.pause || s.pauseSet === false) return null;   // untouched: follow the default
+  if (s.pauseSet) return s.pause;
+  return s.pause !== OLD_PAUSE_DEFAULT ? s.pause : null; // a save from before the flag
+}
+const keptPause = savedPause(saved);
+if (keptPause) { pauseSlider.value = keptPause; pauseChosen = true; }
 pauseVal.textContent = pauseSlider.value;
 pauseSlider.oninput = () => { pauseVal.textContent = pauseSlider.value; };
-pauseSlider.onchange = () => { sendConfig(); saveSettings(); };
+pauseSlider.onchange = () => { pauseChosen = true; sendConfig(); saveSettings(); };
 
 // Collapsible settings: hidden by default on phone-sized screens so the
 // conversation gets the whole viewport; the gear button toggles.

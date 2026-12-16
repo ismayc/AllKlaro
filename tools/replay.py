@@ -264,7 +264,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="fast first-pass model; unset picks the one the app "
                         "would pair with the main model, \"\" turns the "
                         "draft pass off")
-    p.add_argument("--pause-ms", type=int, default=700)
+    # The app's slider default (static/index.html), so a replay measures what
+    # a fresh page runs. Was 700 before 2026-12-16; pass 700 to compare with
+    # older traces.
+    p.add_argument("--pause-ms", type=int, default=400)
     p.add_argument("--drain", type=float, default=60.0,
                    help="seconds to wait for in-flight work after the audio ends")
     p.add_argument("--quiet", action="store_true", help="summary only")
