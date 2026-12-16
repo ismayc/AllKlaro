@@ -141,6 +141,30 @@ def test_clean_transcript_keeps_borderline_segments():
     assert clean_transcript(result) == "Musik läuft. Leise gesprochen."
 
 
+def test_clean_transcript_drops_a_segment_every_fallback_failed():
+    """Laughter decoded through the whole temperature ladder: Whisper returns
+    the last try even though it failed its own log-probability check."""
+    result = {"text": "x", "segments": [
+        {"text": " Guten Tag.", "temperature": 0.0, "avg_logprob": -0.3},
+        {"text": " Oh ja... Oh ja... Oh ja...", "temperature": 1.0,
+         "avg_logprob": -1.3, "compression_ratio": 1.7},
+    ]}
+    assert clean_transcript(result) == "Guten Tag."
+
+
+def test_clean_transcript_keeps_a_fallback_that_passed():
+    # Rescued by the ladder: hot, but confident enough, so it is real speech.
+    result = {"text": "x", "segments": [
+        {"text": " Das stimmt.", "temperature": 1.0, "avg_logprob": -0.6},
+        {"text": " Ja, genau.", "temperature": 0.4, "avg_logprob": -1.4},
+        # Real speech has ended the ladder just under Whisper's own -1.0.
+        {"text": " Wir sehen uns morgen.", "temperature": 1.0,
+         "avg_logprob": -1.01},
+    ]}
+    assert clean_transcript(result) == ("Das stimmt. Ja, genau. "
+                                        "Wir sehen uns morgen.")
+
+
 def test_clean_transcript_without_segments_falls_back_to_text():
     assert clean_transcript({"text": " Hallo "}) == "Hallo"
     assert clean_transcript({"segments": [

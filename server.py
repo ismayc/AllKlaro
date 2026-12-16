@@ -394,6 +394,36 @@ def flowed_on(split_reason: str | None) -> bool:
     return split_reason == "soft_max"
 
 WHISPER_REPO = "mlx-community/whisper-large-v3-turbo"
+# Most tokens one Whisper decode may write, per second of audio. Laughter and
+# fillers ("Ha ha ha", "Yeah. Yeah.") score below Whisper's confidence floor,
+# so it re-decodes the chunk at rising temperatures, and from about 0.4 up a
+# decode often loops ("micmicmic", "W'n W'n") to the 224-token limit. Six of
+# those on one 2 s chunk held the one Whisper thread for 3 to 35 s while the
+# next cards queued, and the text was thrown away anyway. Real speech measured
+# 3.8 tokens/s median and 7.8 max over 230 chunks of the real recordings
+# (2026-12-15), so 15 cuts only loops. "0" turns the cap off.
+WHISPER_TOKENS_PER_SEC = float(
+    os.environ.get("ALLKLARO_WHISPER_TOKENS_PER_SEC", "15"))
+WHISPER_MIN_TOKENS = 24      # a short "Ja, genau, das stimmt." still fits
+WHISPER_MAX_TOKENS = 224     # Whisper's own default (n_text_ctx // 2)
+WHISPER_TEMPERATURES = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
+WHISPER_LOGPROB_FLOOR = -1.0  # mlx_whisper's default retry trigger
+# Below this, a segment that failed every rung of the ladder is dropped (see
+# clean_transcript). Not the retry trigger itself: real speech also ended the
+# ladder at -1.01 once (a full sentence of names), while every junk segment with
+# words in it scored -1.28 or lower (laughter and fillers over the hour and
+# demo4 recordings, 2026-12-15; a small sample, so re-check if real speech
+# starts to vanish).
+WHISPER_FAILED_LOGPROB = -1.2
+
+
+def whisper_token_cap(n_samples: int) -> int | None:
+    """Token budget for one decode of `n_samples` of audio; None = no cap."""
+    if WHISPER_TOKENS_PER_SEC <= 0:
+        return None
+    wanted = -(-n_samples * WHISPER_TOKENS_PER_SEC // SAMPLE_RATE)  # ceil
+    return int(min(WHISPER_MAX_TOKENS, max(WHISPER_MIN_TOKENS, wanted)))
+
 # Overridable so a benchmark can point the translation stage at a
 # fixed-latency stub (tools/fake_ollama.py). Measured on the real recording,
 # the live server's own spread — translate p50 2.9 s to 7.7 s across runs of
@@ -1334,6 +1364,14 @@ def clean_transcript(result: dict) -> str:
             continue
         if s.get("compression_ratio", 0.0) > 2.4:
             continue                   # Whisper's own repetitiveness signal
+        if (s.get("temperature", 0.0) >= WHISPER_TEMPERATURES[-1]
+                and s.get("avg_logprob", 0.0) < WHISPER_FAILED_LOGPROB):
+            # Every rung of the ladder failed Whisper's own check; it hands
+            # back the last, hottest try anyway. On laughter and fillers that
+            # is "Oh ja... Oh ja..." or "Hahaha". The 224-token loops this
+            # used to be were caught by the compression rule above; capped
+            # at WHISPER_TOKENS_PER_SEC they are too short for it.
+            continue
         text = _clean_segment(s.get("text", ""))
         if text is not None:
             kept.append(text)
@@ -1409,14 +1447,20 @@ def transcribe(audio: np.ndarray, language: str | None,
                prompt: str | None = None) -> dict:
     import mlx_whisper
 
+    cap = whisper_token_cap(len(audio))
     return mlx_whisper.transcribe(
         audio,
+        # Passed through to DecodingOptions; it limits the sampled tokens
+        # only (the prompt is trimmed by its own rule), so it changes nothing
+        # but how long a looping decode may run. See WHISPER_TOKENS_PER_SEC.
+        **({"sample_len": cap} if cap else {}),
         path_or_hf_repo=WHISPER_REPO,
         language=language,
         initial_prompt=prompt,
         # A ladder (not a fixed 0.0) lets Whisper retry a segment at higher
         # temperature when the greedy decode degenerates into a repetition loop.
-        temperature=(0.0, 0.2, 0.4, 0.6, 0.8, 1.0),
+        temperature=WHISPER_TEMPERATURES,
+        logprob_threshold=WHISPER_LOGPROB_FLOOR,
         compression_ratio_threshold=2.4,
         no_speech_threshold=0.5,
         condition_on_previous_text=False,

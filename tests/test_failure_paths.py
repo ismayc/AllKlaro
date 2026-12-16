@@ -394,6 +394,37 @@ def test_transcribe_passes_the_prompt_and_language_to_whisper(monkeypatch):
     assert seen["language"] == "de"
     assert seen["initial_prompt"] == "Vorher gesagt"
     assert seen["path_or_hf_repo"] == srv.WHISPER_REPO
+    assert seen["sample_len"] == srv.whisper_token_cap(16000)
+
+
+@pytest.mark.parametrize("seconds, cap", [
+    (0.5, 24),     # floor: a short reply still has room
+    (2.0, 30),     # the laughter chunk that looped: 30, not 224
+    (4.1, 62),     # ceil, never round down into real speech
+    (30.0, 224),   # a hard_max chunk keeps Whisper's own limit
+])
+def test_whisper_token_cap_scales_with_the_audio(seconds, cap):
+    assert srv.whisper_token_cap(int(seconds * srv.SAMPLE_RATE)) == cap
+
+
+def test_whisper_token_cap_stays_above_real_speech():
+    """7.8 tokens/s was the most real speech used (230 chunks, 2026-12-15).
+    A cap below about twice that would cut real sentences short."""
+    for seconds in (1, 3, 8, 14):
+        assert srv.whisper_token_cap(seconds * srv.SAMPLE_RATE) >= 15 * seconds
+
+
+def test_whisper_token_cap_off_sends_no_limit(monkeypatch):
+    import sys
+    import types
+    seen = {}
+    module = types.ModuleType("mlx_whisper")
+    module.transcribe = lambda audio, **kw: (seen.update(kw), {"text": ""})[1]
+    monkeypatch.setitem(sys.modules, "mlx_whisper", module)
+    monkeypatch.setattr(srv, "WHISPER_TOKENS_PER_SEC", 0.0)
+    assert srv.whisper_token_cap(32000) is None
+    srv.transcribe(np.zeros(32000, dtype=np.float32), None)
+    assert "sample_len" not in seen
 
 
 # --- the VAD, including the model interface we no longer ship ----------------
