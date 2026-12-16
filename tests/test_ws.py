@@ -1345,3 +1345,87 @@ def test_fast_talker_is_traced_as_soft_max(client, stub_transcribe, fake_ollama,
     # audio spent accumulating, so the felt delay is strictly larger.
     assert (forced["first_word_lag_ms"]
             > forced["transcribe_ms"] + forced["translate_ms"])
+
+
+# Retry without the prompt (EMPTY_RETRY). The prompt is the card before, so it
+# exists only from the second card on; the first card of a session never
+# retries (test_auto_mode_never_uses_the_forced_fallback counts one decode).
+FIRST = {"text": "Wir waren gestern im Garten.", "language": "de"}
+
+
+def _two_cards(client, stub_transcribe, monkeypatch, second, retry,
+               mode="auto-de-en"):
+    monkeypatch.setattr(server, "PARTIAL_INTERVAL_SEC", 1e9)
+    stub_transcribe.queue = [dict(FIRST), second] + ([retry] if retry else [])
+    with client.websocket_connect("/ws") as ws:
+        ws.send_text(json.dumps({"type": "config", "mode": mode}))
+        speak(ws)
+        collect_until(ws)
+        speak(ws)
+        return collect_until(ws)
+
+
+def test_empty_prompted_decode_is_retried_without_the_prompt(
+        client, stub_transcribe, monkeypatch, trace_file):
+    msgs = _two_cards(client, stub_transcribe, monkeypatch,
+                      {"text": "", "language": "en"},
+                      {"text": "Is the train late?", "language": "en"})
+    final = next(m for m in msgs if m["type"] == "final")
+    # A short reply right behind the same speaker is merged into that card.
+    assert final["text"].endswith("Is the train late?")
+    assert stub_transcribe.calls[1]["prompt"]          # the failed try had one
+    assert stub_transcribe.calls[2]["prompt"] is None  # the retry has none
+    assert stub_transcribe.calls[2]["language"] is None
+    rec = trace_records(trace_file)[-1]
+    assert rec["retry_no_prompt"] and rec["retry_kept"]
+    assert rec["outcome"] == "final"
+
+
+def test_hallucinated_prompted_decode_is_retried(client, stub_transcribe,
+                                                 monkeypatch):
+    msgs = _two_cards(client, stub_transcribe, monkeypatch,
+                      {"text": "Thank you.", "language": "en"},
+                      {"text": "Der Kuchen ist fertig.", "language": "de"})
+    assert next(m for m in msgs if m["type"] == "final")["text"] \
+        .endswith("Der Kuchen ist fertig.")
+
+
+def test_retry_that_also_fails_still_discards(client, stub_transcribe,
+                                              monkeypatch, trace_file):
+    msgs = _two_cards(client, stub_transcribe, monkeypatch,
+                      {"text": "", "language": "de"},
+                      {"text": "Thank you.", "language": "en"})
+    assert msgs[-1]["type"] == "discard"
+    assert len(stub_transcribe.calls) == 3
+    rec = trace_records(trace_file)[-1]
+    assert rec["retry_no_prompt"] and "retry_kept" not in rec
+    assert rec["outcome"] == "discard_empty"
+
+
+def test_retry_in_a_language_outside_the_pair_is_not_shown(
+        client, stub_transcribe, monkeypatch):
+    msgs = _two_cards(client, stub_transcribe, monkeypatch,
+                      {"text": "", "language": "de"},
+                      {"text": "Dzien dobry.", "language": "pl"})
+    assert msgs[-1]["type"] == "discard"
+
+
+def test_retry_can_be_turned_off(client, stub_transcribe, monkeypatch):
+    monkeypatch.setattr(server, "EMPTY_RETRY", False)
+    msgs = _two_cards(client, stub_transcribe, monkeypatch,
+                      {"text": "", "language": "de"}, None)
+    assert msgs[-1]["type"] == "discard"
+    assert len(stub_transcribe.calls) == 2
+
+
+def test_forced_mode_retry_keeps_the_pinned_language(client, stub_transcribe,
+                                                     monkeypatch):
+    msgs = _two_cards(client, stub_transcribe, monkeypatch,
+                      {"text": "", "language": "de"},
+                      {"text": "Das Buch liegt hier.", "language": "de"},
+                      mode="de-en")
+    final = next(m for m in msgs if m["type"] == "final")
+    assert final["text"] == "Das Buch liegt hier."
+    assert (final["source"], final["target"]) == ("de", "en")
+    assert stub_transcribe.calls[2]["language"] == "de"
+    assert stub_transcribe.calls[2]["prompt"] is None

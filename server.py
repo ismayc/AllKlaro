@@ -138,6 +138,13 @@ REFINE_TIMEOUT_SEC = float(os.environ.get("ALLKLARO_REFINE_TIMEOUT_SEC", "20"))
 # arm. Forced modes are unaffected: they had context before #19 and keep it.
 AUTO_PROMPT_CONTEXT = (os.environ.get("ALLKLARO_AUTO_PROMPT_CONTEXT", "1")
                        not in ("0", "off", "false", "no"))
+# When a decode made with a prompt comes back empty, decode it once more with
+# no prompt. Measured offline on the hour recording (2026-12-16): with the
+# prompt, 30 of 710 chunks came back empty; without it, 23 of those 30 gave
+# text, and a blind judge called 14 of the 23 worth showing (about 5 were
+# junk). Cost: about 1 s of Whisper time per retry, 24 s over the hour.
+EMPTY_RETRY = (os.environ.get("ALLKLARO_EMPTY_RETRY", "1")
+               not in ("0", "off", "false", "no"))
 REFINE_MAX_AGE_SEC = 20.0
 # ...and the same for the translation backlog. `whisper_pending` says nothing
 # about how many utterances are waiting on Ollama, which is the queue the next
@@ -3201,6 +3208,21 @@ async def ws_endpoint(ws: WebSocket):
                     # German, which is the same error one stage later.
                     meta["redo_direction"] = detected
                     mode_for_utterance = f"auto-{forced[0]}-{forced[1]}"
+            if ((not text or HALLUCINATION_RE.match(text)) and EMPTY_RETRY
+                    and whisper_prompt() is not None):
+                # The prompt (the card before) can tip a short chunk into a
+                # failed decode, often when the two are in different
+                # languages. See EMPTY_RETRY for the measurement.
+                meta["retry_no_prompt"] = True
+                retry = await submit_transcribe(loop, audio, lang_hint(mode),
+                                                None)
+                rtext = clean_transcript(retry)
+                rlang = lang_hint(mode) or retry.get("language", detected)
+                if (rtext and not HALLUCINATION_RE.match(rtext)
+                        and (not pair or rlang in pair)):
+                    meta["retry_kept"] = True
+                    text, result, detected = rtext, retry, rlang
+                meta["transcribe_ms"] = int((loop.time() - t0) * 1000)
             if not text or HALLUCINATION_RE.match(text):
                 meta["outcome"] = "discard_empty"
                 await safe_send(ws, {"type": "discard", "id": my_uid})
