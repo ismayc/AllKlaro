@@ -1485,8 +1485,12 @@ def test_retry_that_shares_a_word_with_the_preview_is_shown(
 
 @pytest.mark.parametrize("a, b, expected", [
     ("Is the train late", "Is it late?", True),
-    ("MM", "mm.", True),
     ("Mm", "I am leaving now.", False),
+    # Fillers do not count, so a shared "um" or "yeah" alone is no match.
+    ("MM", "mm.", False),
+    ("By the um", "Bye-bye. um", False),
+    ("Yeah, ähm, ja", "Yeah. Ja, ähm.", False),
+    ("Yeah, the bus", "The bus is here.", True),
     ("", "Hallo", False),
 ])
 def test_shares_word(a, b, expected):

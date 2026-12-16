@@ -149,13 +149,21 @@ EMPTY_RETRY = (os.environ.get("ALLKLARO_EMPTY_RETRY", "1")
 # cards, and about 5 of them were invented: a heard "Mm" became a full insult,
 # an empty preview became a whole sentence. Each of those 5 shared no word with
 # the preview text, and only 1 real card failed that test. So a retry is shown
-# only when it shares a word with what the preview model heard.
+# only when it shares a word with what the preview model heard. Fillers do not
+# count: in a second replay with the guard, an invented "Bye-bye" got through
+# because the preview and the retry both had "um".
+FILLER_WORDS = frozenset(
+    "um umm uh uhm huh hm hmm mm mmm mhm ah oh eh äh ähm öh öhm "
+    "yeah yep yes ja jo no nope nein ne nee ok okay".split())
+
+
+def _content_words(text: str) -> set[str]:
+    return set(re.findall(r"\w+", text.lower())) - FILLER_WORDS
 
 
 def shares_word(a: str, b: str) -> bool:
-    """True when the two texts have at least one word in common."""
-    return bool(set(re.findall(r"\w+", a.lower()))
-                & set(re.findall(r"\w+", b.lower())))
+    """True when the two texts have a word other than a filler in common."""
+    return bool(_content_words(a) & _content_words(b))
 
 
 REFINE_MAX_AGE_SEC = 20.0
