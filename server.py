@@ -8,6 +8,7 @@ Run:  uv run uvicorn server:app --host 127.0.0.1 --port 8710
 """
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -27,6 +28,7 @@ import httpx
 import numpy as np
 from wordfreq import zipf_frequency
 
+import claude_api
 import speakers
 import voiceprint
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -173,6 +175,27 @@ REFINE_MAX_AGE_SEC = 20.0
 # one waiting; past that, a background rewrite of text already on screen is
 # worth less than the card nobody has seen yet.
 REFINE_MAX_IN_FLIGHT = int(os.environ.get("ALLKLARO_REFINE_MAX_IN_FLIGHT", "2"))
+# The second pass over a *finished* card. The live path translates a growing
+# card piece by piece and joins the pieces, so a sentence cut by a pause is
+# never read whole. Measured 2026-12-22 on the 253 finished cards of a real
+# hour (blind judge): translating each finished card once more, whole, took
+# gemma4:26b from 22 cards with a major error to 13; Claude Sonnet had 3.
+SECOND_PASS = ("off", "local", "claude")
+# A card can still grow until this long after its translation landed. The next
+# card starting also ends the wait.
+SETTLE_SEC = 4.0
+SETTLE_POLL_SEC = 0.1
+# Switching live translation to Claude when this Mac falls behind. A healthy
+# hour with gemma4 had a median last-word lag of 1.2 s and a maximum of 3.2 s,
+# so three cards in a row past 6 s is not noise. The stall limit is for the
+# worse case, a model pushed out of memory: cards then waited up to 131 s.
+SWITCH_LAG_MS = 6000
+SWITCH_AFTER = 3
+SWITCH_STALL_SEC = 8.0
+# Back to local once a one-token local call is quick again.
+PROBE_EVERY_SEC = 60.0
+PROBE_LOAD_SEC = 60.0
+PROBE_QUICK_SEC = 2.0
 # The running gist shown at the top of the screen. It is *folded* forward --
 # each refresh sees the previous gist plus only what was said since -- so its
 # cost is flat over a 54-minute call instead of growing with the transcript.
@@ -513,6 +536,9 @@ DEFAULT_MODEL = os.environ.get("ALLKLARO_MODEL", "gemma3:12b")
 # Left on, it delays every card, and gemma4 can spend the whole context on it
 # and return nothing.
 REASONING_MODELS = ("qwen3", "deepseek-r1", "gpt-oss", "gemma4")
+# Offered first in the page when it is installed: it made fewer errors than
+# gemma3:12b on a real call, and it is the model the second pass was measured on.
+PREFERRED_MODEL = "gemma4:26b"
 GLOSSARY_PATH = Path(__file__).parent / "glossary.txt"
 DIALECTS_PATH = Path(__file__).parent / "dialects.txt"
 # Words the listener already knows. Every other lever tried on lag divides the
@@ -1880,10 +1906,14 @@ async def models():
     except Exception as exc:
         log.warning("Ollama unreachable: %s", exc)
         return {"models": [], "default": DEFAULT_MODEL,
+                "claude": claude_api.ready(),
                 "error": f"Cannot reach Ollama at {OLLAMA_URL} — is `ollama serve` running?"}
     # Skip embedding models; they can't translate.
     kept = [m for m in installed if "embed" not in m["name"]]
-    return {"models": [m["name"] for m in kept], "default": DEFAULT_MODEL,
+    names = [m["name"] for m in kept]
+    default = (PREFERRED_MODEL if PREFERRED_MODEL in names
+               and "ALLKLARO_MODEL" not in os.environ else DEFAULT_MODEL)
+    return {"models": names, "default": default, "claude": claude_api.ready(),
             # Sizes let the UI suggest the smallest model as the fast draft.
             "sizes": {m["name"]: m.get("size", 0) for m in kept}}
 
@@ -2589,16 +2619,54 @@ async def safe_send(ws: WebSocket, payload: dict) -> bool:
         return False
 
 
+class LocalStalled(Exception):
+    """The local model produced nothing within the stall limit."""
+
+
+async def local_is_quick(model: str) -> bool:
+    """True when the local model answers one token promptly.
+
+    Asks nothing while Ollama is holding some other model: loading ours would
+    push out the one another program is using, which is a likely reason we
+    fell behind in the first place.
+    """
+    body = {"model": model, "stream": False, "keep_alive": "60m",
+            "messages": [{"role": "user", "content": "ok"}],
+            "options": {"num_predict": 1, "temperature": 0.0,
+                        "num_ctx": OLLAMA_NUM_CTX}}
+    if any(k in model.lower() for k in REASONING_MODELS):
+        body["think"] = False
+    try:
+        async with ollama_client() as client:
+            r = await client.get("/api/ps", timeout=5)
+            r.raise_for_status()
+            loaded = [m["name"] for m in r.json().get("models", [])]
+            if loaded and model not in loaded:
+                return False
+            # The first call may pay for loading the model; only the second
+            # says how fast it is now.
+            for limit in (PROBE_LOAD_SEC, PROBE_QUICK_SEC):
+                r = await client.post("/api/chat", json=body, timeout=limit)
+                r.raise_for_status()
+        return True
+    except Exception as exc:
+        log.info("local model not ready yet: %r", exc)
+        return False
+
+
 async def stream_translation(ws: WebSocket, uid: int, text: str, source: str,
                              target: str, model: str,
                              history: list[dict] | None = None,
                              flavor: str | None = None,
                              address: str | None = None,
                              heard_flavor: str | None = None,
-                             guard_language: bool = False) -> str | None:
+                             guard_language: bool = False,
+                             stall_sec: float | None = None) -> str | None:
     """Streams deltas to the client; returns the full translation, or None on error.
 
     The caller sends the closing `translation_done` message (with metrics).
+    With `stall_sec`, raises LocalStalled when no text arrives in that time;
+    nothing has been sent to the client then, so another model can take over.
     """
     payload = {
         "model": model,
@@ -2615,7 +2683,8 @@ async def stream_translation(ws: WebSocket, uid: int, text: str, source: str,
 
     collected: list[str] = []
     try:
-        async with ollama_client() as client:
+        async with (asyncio.timeout(stall_sec) as stall,
+                    ollama_client() as client):
             async with client.stream("POST", "/api/chat",
                                      json=payload, timeout=120) as resp:
                 if resp.status_code != 200:
@@ -2629,6 +2698,7 @@ async def stream_translation(ws: WebSocket, uid: int, text: str, source: str,
                     chunk = json.loads(line)
                     delta = chunk.get("message", {}).get("content", "")
                     if delta:
+                        stall.reschedule(None)   # it is talking: no limit now
                         collected.append(delta)
                         if not await safe_send(ws, {"type": "translation_delta",
                                                     "id": uid, "target": target,
@@ -2637,6 +2707,8 @@ async def stream_translation(ws: WebSocket, uid: int, text: str, source: str,
                     if chunk.get("done"):
                         break
         return "".join(collected)
+    except TimeoutError:
+        raise LocalStalled from None
     except httpx.ConnectError:
         await safe_send(ws, {"type": "error", "id": uid,
                              "message": f"Cannot reach Ollama at {OLLAMA_URL} — "
@@ -2704,6 +2776,8 @@ async def translate_once(text: str, source: str, target: str, model: str,
         "options": {"temperature": 0.0, "num_ctx": OLLAMA_NUM_CTX},
         "keep_alive": "60m",
     }
+    if model == claude_api.MODEL:
+        return await claude_api.translate(messages)
     if any(k in model.lower() for k in REASONING_MODELS):
         body["think"] = False
     try:
@@ -3067,6 +3141,16 @@ async def ws_endpoint(ws: WebSocket):
     mode = "auto-de-en"
     model = DEFAULT_MODEL
     draft_model = None               # fast first-pass model; None = single-pass
+    second_pass = "off"              # who re-reads a finished card (SECOND_PASS)
+    claude_when_slow = False         # may live translation move to Claude?
+    on_claude = False                # ...and it has
+    switches = 0                     # so an old way-back task knows it is old
+    claude_rest_until = 0.0          # no new switch before this, after a failure
+    slow_cards: deque = deque(maxlen=SWITCH_AFTER)
+    replaced: set[int] = set()       # cards a merge or a redo took over
+    improved_uids: set[int] = set()  # cards the user already asked to improve
+    second_lock = asyncio.Lock()     # one local second pass at a time
+    background: set[asyncio.Task] = set()  # stopped when the session ends
     de_flavor = ""                   # "" standard | "berlin" | "hessian" | "worms"
     es_flavor = ""                   # "" standard | "mexico" | "barcelona"
     address = ""                     # "" auto | "informal" | "formal" | "plural"
@@ -3145,6 +3229,132 @@ async def ws_endpoint(ws: WebSocket):
 
     def auto_pair() -> tuple[str, str] | None:
         return mode_pair(mode)
+
+    def in_background(coro):
+        task = asyncio.create_task(coro)
+        background.add(task)
+        task.add_done_callback(background.discard)
+
+    async def use_claude(on: bool):
+        """Move live translation to Claude, or back, and say so on screen."""
+        nonlocal on_claude, switches
+        if on_claude == on:
+            return
+        on_claude = on
+        switches += 1
+        slow_cards.clear()
+        log.info("live translation now on %s", "Claude" if on else "this Mac")
+        await safe_send(ws, {"type": "engine", "claude": on})
+        if on:
+            in_background(return_to_local(switches))
+
+    async def return_to_local(mine: int):
+        """Go back as soon as the local model is quick again."""
+        quick = False
+        while not quick:
+            await asyncio.sleep(PROBE_EVERY_SEC)
+            if switches != mine:     # already back by another route
+                return
+            quick = await local_is_quick(draft_model or model)
+        if switches == mine:
+            await use_claude(False)
+
+    def may_switch() -> bool:
+        return (claude_when_slow and not on_claude
+                and loop.time() >= claude_rest_until)
+
+    async def note_lag(lag_ms: int):
+        """Switch when card after card lands late, whichever stage is slow:
+        translation and Whisper share one GPU, so moving translation off it
+        helps both."""
+        slow_cards.append(lag_ms > SWITCH_LAG_MS)
+        if (may_switch() and len(slow_cards) == SWITCH_AFTER
+                and all(slow_cards)):
+            await use_claude(True)
+
+    async def first_pass(my_uid, text, source, target, context, guard):
+        """The live translation. Returns (translation, came from Claude)."""
+        nonlocal claude_rest_until
+        async def local(stall_sec=None):
+            return await stream_translation(
+                ws, my_uid, text, source, target, draft_model or model,
+                context, flavor_for(target), address, flavor_for(source),
+                guard_language=guard, stall_sec=stall_sec)
+
+        if not on_claude:
+            try:
+                return await local(SWITCH_STALL_SEC if may_switch()
+                                   else None), False
+            except LocalStalled:
+                await use_claude(True)
+        out = await translate_once(text, source, target, claude_api.MODEL,
+                                   context, flavor=flavor_for(target),
+                                   address=address,
+                                   heard_flavor=flavor_for(source))
+        if out is None:
+            # No internet, no credit, or a refusal: slow beats nothing.
+            # Rest first, or every slow card would wait for both models.
+            claude_rest_until = loop.time() + PROBE_EVERY_SEC
+            await use_claude(False)
+            return await local(), False
+        await safe_send(ws, {"type": "translation_delta", "id": my_uid,
+                             "target": target, "text": out})
+        return out, True
+
+    async def second_look(my_uid, text, source, targets, shown, context):
+        """Translate a finished card once more, whole, and swap it in.
+
+        Waits until the card can no longer grow, so a card built from five
+        pieces costs one call and not five. The local model also waits for an
+        idle moment to start. It can still slow a card that arrives meanwhile:
+        90th-percentile lag 2.8 s against 1.8 s in one 4-minute replay each.
+        Always answers, because the page is showing "refining…".
+        """
+        texts, outcome, by_claude = {}, "gated", False
+        try:
+            started = loop.time()
+            while (prev is not None and prev["uid"] == my_uid
+                   and loop.time() - started < SETTLE_SEC):
+                await asyncio.sleep(SETTLE_POLL_SEC)
+            by_claude = second_pass == "claude" or on_claude
+            async with (contextlib.nullcontext() if by_claude
+                        else second_lock):
+                while not by_claude and (in_flight or whisper_pending):
+                    if loop.time() - started > REFINE_MAX_AGE_SEC:
+                        return
+                    await asyncio.sleep(SETTLE_POLL_SEC)
+                if my_uid in replaced:
+                    outcome = "replaced"
+                    return
+                who = claude_api.MODEL if by_claude else model
+                for t in targets:
+                    async with asyncio.timeout(REFINE_TIMEOUT_SEC):
+                        better = await translate_once(
+                            text, source, t, who, context,
+                            flavor=flavor_for(t), address=address,
+                            heard_flavor=flavor_for(source))
+                        if better and not (t == "de" and de_flavor):
+                            better, _ = await enforce_agreement(
+                                text, source, t, who, context, better, address)
+                    if better and better != shown[t]:
+                        texts[t] = better
+                    outcome = "landed" if better else "error"
+        except TimeoutError:
+            outcome = "timeout"
+        finally:
+            # A person's edit or tap outranks this, and a card that grew or
+            # was redone while the call ran is no longer on screen.
+            if my_uid in replaced | corrected_uids | improved_uids:
+                texts = {}
+            for h in history:
+                if h.get("uid") == my_uid and h.get("target") in texts:
+                    h["translation"] = texts[h["target"]]
+            await safe_send(ws, {"type": "translation_revised", "id": my_uid,
+                                 "texts": texts, "claude": by_claude})
+            trace({"event": "second_pass", "t": round(time.time(), 3),
+                   "uid": my_uid, "outcome": outcome, "claude": by_claude,
+                   "changed": bool(texts),
+                   "ms": int((loop.time() - started) * 1000)})
 
     async def warm_speakers():
         """Load the speaker model off the event loop when the setting is
@@ -3388,6 +3598,7 @@ async def ws_endpoint(ws: WebSocket):
                     merge_base = history.pop()
                 merge_fut = prev.get("tdone")
                 superseded.add(replaces)
+                replaced.add(replaces)
                 # A paragraph is one voice, so a short reply folded into it
                 # (which is never asked about) keeps the card's name.
                 who = who or prev.get("voice")
@@ -3459,6 +3670,8 @@ async def ws_endpoint(ws: WebSocket):
             meta["first_word_lag_ms"] = (meta["lag_ms"]
                                          + int(meta.get("chunk_sec", 0) * 1000))
             meta.pop("t_emit", None)
+            if meta["outcome"] == "final":
+                await note_lag(meta["lag_ms"])
             last_done = {k: meta.get(k) for k in
                          ("chunk_sec", "split", "spec", "wait_ms", "lag_ms",
                           "first_word_lag_ms", "outcome")}
@@ -3541,19 +3754,16 @@ async def ws_endpoint(ws: WebSocket):
         if base:
             await safe_send(ws, {"type": "translation_delta", "id": my_uid,
                                  "target": targets[0], "text": base + " "})
-            tail_tr = await stream_translation(
-                ws, my_uid, merge_tail, source, targets[0], draft or model,
-                context, flavor_for(targets[0]), address, flavor_for(source),
-                guard_language=bool(draft))
+            tail_tr, by_claude = await first_pass(
+                my_uid, merge_tail, source, targets[0], context, bool(draft))
             translations = [base + " " + tail_tr
                             if tail_tr is not None else None]
         else:
-            translations = await asyncio.gather(
-                *(stream_translation(ws, my_uid, text, source, t,
-                                     draft or model, context, flavor_for(t),
-                                     address, flavor_for(source),
-                                     guard_language=bool(draft))
+            done = await asyncio.gather(
+                *(first_pass(my_uid, text, source, t, context, bool(draft))
                   for t in targets))
+            translations = [tr for tr, _ in done]
+            by_claude = all(c for _, c in done)
         if all(t is not None for t in translations):
             # Hand the finished translation to any successor already waiting
             # to stitch onto it — before the refine, deliberately: the
@@ -3574,9 +3784,19 @@ async def ws_endpoint(ws: WebSocket):
                             "translation": translations[0]})
             t2 = loop.time()
             meta["translate_ms"] = int((t2 - t1) * 1000)
+            if by_claude:
+                meta["claude"] = True
+            # Worth a second look unless the same model has already read this
+            # exact text whole, which would only repeat its answer.
+            whole = base is None
+            look = (second_pass != "off"
+                    and not (whole and by_claude)
+                    and not (whole and not draft and second_pass == "local"))
+            if second_pass != "off":
+                draft = None         # the finished card is refined, not this one
             await safe_send(ws, {
                 "type": "translation_done", "id": my_uid,
-                "refining": bool(draft),
+                "refining": bool(draft) or look, "claude": by_claude,
                 "transcribe_ms": int((t1 - t0) * 1000),
                 "translate_ms": int((t2 - t1) * 1000)})
             # The card is now on screen. Everything after this is improvement,
@@ -3669,6 +3889,10 @@ async def ws_endpoint(ws: WebSocket):
             if draft or texts:
                 await safe_send(ws, {"type": "translation_revised",
                                      "id": my_uid, "texts": texts})
+            if look:
+                in_background(second_look(
+                    my_uid, text, source, targets,
+                    {**dict(zip(targets, translations)), **texts}, context))
             # The refine pass runs after the card is already on screen, but it
             # still occupies Ollama while the next utterance waits its turn.
             # `refine_ms` is everything after the card — refine *and* the
@@ -3741,6 +3965,7 @@ async def ws_endpoint(ws: WebSocket):
                 for h in history:
                     if h.get("uid") == card_uid and h.get("target") == target:
                         h["translation"] = final
+            improved_uids.add(card_uid)
             await safe_send(ws, {"type": "improved", "id": card_uid,
                                  "target": target, "text": final})
         finally:
@@ -3833,6 +4058,7 @@ async def ws_endpoint(ws: WebSocket):
         for h in [h for h in history if h.get("uid") == old_uid]:
             history.remove(h)
         corrected_uids.discard(old_uid)
+        replaced.add(old_uid)
 
     async def handle_text(text, my_uid, pinned=None, replaces=None):
         """Typed input: same translation pipeline, no audio machinery —
@@ -4010,7 +4236,17 @@ async def ws_endpoint(ws: WebSocket):
                         gist = cfg["gist_text"].strip()[:GIST_SEED_MAX_CHARS]
                     if "draft_model" in cfg:  # "" means draft pass off
                         draft_model = cfg["draft_model"] or None
-                    if draft_model and draft_model != model:
+                    if cfg.get("second_pass") in SECOND_PASS:
+                        second_pass = cfg["second_pass"]
+                        if second_pass == "claude" and not claude_api.ready():
+                            second_pass = "local"
+                    if "claude_when_slow" in cfg:
+                        claude_when_slow = (bool(cfg["claude_when_slow"])
+                                            and claude_api.ready())
+                        if not claude_when_slow:
+                            await use_claude(False)
+                    if ((draft_model and draft_model != model)
+                            or second_pass == "local"):
                         # Two models means Ollama has to hold both. A cold load
                         # of the main model takes far longer than
                         # REFINE_TIMEOUT_SEC, so without this every refine is
@@ -4018,6 +4254,8 @@ async def ws_endpoint(ws: WebSocket):
                         # measured as refine_ms pinned at exactly the timeout,
                         # i.e. the refinement never once landed. Pay the load
                         # now, before anyone is waiting on it.
+                        # A second pass needs the main model too, and a cold
+                        # first card must not look like a Mac falling behind.
                         asyncio.create_task(prewarm_model(model))
                     if "de_flavor" in cfg:  # "" means standard German
                         de_flavor = (cfg["de_flavor"]
@@ -4249,3 +4487,6 @@ async def ws_endpoint(ws: WebSocket):
                                      "last": last_done})
     except WebSocketDisconnect:
         pass
+    finally:
+        for task in list(background):
+            task.cancel()

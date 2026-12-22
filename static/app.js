@@ -33,6 +33,10 @@ const addressSel = document.getElementById("address");
 const deviceSel = document.getElementById("device");
 const modelSel = document.getElementById("model");
 const draftSel = document.getElementById("draftModel");
+const secondSel = document.getElementById("secondPass");
+const claudeSlow = document.getElementById("claudeSlow");
+const claudeSlowChk = document.getElementById("claudeSlowChk");
+const engineChip = document.getElementById("engine");
 const fontSize = document.getElementById("fontSize");
 const speakChk = document.getElementById("speakChk");
 const focusChk = document.getElementById("focusChk");
@@ -103,6 +107,8 @@ function saveSettings() {
     address: addressSel.value,
     model: modelSel.value,
     draft: draftSel.value,
+    secondPass: secondSel.value,
+    claudeSlow: claudeSlowChk.checked,
     deviceLabel: deviceSel.selectedOptions[0]?.textContent || "",
     fontSize: fontSize.value,
     speak: speakChk.checked,
@@ -125,6 +131,8 @@ if (saved.focus) { focusChk.checked = true; feed.classList.add("focus"); }
 if (saved.stats) { statsChk.checked = true; pipeline.classList.remove("hidden"); }
 // Defaults on, so an absent key is not "off" the way it is for the others.
 if (saved.gist === false) gistChk.checked = false;
+if (saved.claudeSlow === false) claudeSlowChk.checked = false;
+if (saved.secondPass === "off") secondSel.value = "off";
 if (saved.speakers) speakersChk.checked = true;
 if (saved.names) namesChk.checked = speakersChk.checked = true;
 if (saved.gistCollapsed) {
@@ -298,6 +306,26 @@ function resolvePair(saved, models, sizes, def) {
   return { model, draft };
 }
 
+// The first load after the second pass arrived (2026-12-22) starts on the
+// server's preferred model alone. Old saves stored the model on every save,
+// chosen or not, so they cannot say it was a choice; and one model doing both
+// passes made fewer errors than a small draft did. After that, saved wins.
+const SECOND_PASS_MODEL = "gemma4:26b";
+function startingPair(saved, models, sizes, def) {
+  if (saved.secondPass === undefined && def === SECOND_PASS_MODEL) {
+    return { model: def, draft: "" };
+  }
+  return resolvePair(saved, models, sizes, def);
+}
+
+// Claude is offered only when the server says its owner turned it on.
+function offerClaude(ready) {
+  claudeSlow.classList.toggle("hidden", !ready);
+  if (!ready) return;
+  secondSel.add(new Option("☁️ Claude Sonnet 5.6", "claude"));
+  if (saved.secondPass === "claude") secondSel.value = "claude";
+}
+
 // Link to the owner's tailnet page index. The URL is served from a local file
 // outside the repo; with none configured the link stays hidden.
 async function loadHubLink() {
@@ -313,7 +341,8 @@ async function loadHubLink() {
 async function loadModels() {
   try {
     const r = await fetch("/api/models");
-    const { models, default: def, sizes, error } = await r.json();
+    const { models, default: def, sizes, error, claude } = await r.json();
+    offerClaude(claude);
     if (error) showError(error);
     modelSel.innerHTML = "";
     for (const m of models) {
@@ -323,7 +352,7 @@ async function loadModels() {
     draftSel.add(new Option("Off", ""));
     for (const m of models) draftSel.add(new Option(modelLabel(m, sizes), m));
 
-    const pair = resolvePair(saved, models, sizes, def);
+    const pair = startingPair(saved, models, sizes, def);
     modelSel.value = pair.model;
     draftSel.value = pair.draft;
     // Deliberately not saved back here: loadDevices() is still in flight, and
@@ -373,6 +402,9 @@ function sendConfig() {
                              es_flavor: esFlavorSel.value,
                              address: addressSel.value,
                              model: modelSel.value, draft_model: draftSel.value,
+                             second_pass: secondSel.value,
+                             // The server ignores this when Claude is off.
+                             claude_when_slow: claudeSlowChk.checked,
                              stats: statsChk.checked,
                              gist: gistChk.checked,
                              speakers: speakersChk.checked,
@@ -428,6 +460,8 @@ esFlavorSel.onchange = () => { sendConfig(); saveSettings(); };
 addressSel.onchange = () => { sendConfig(); saveSettings(); };
 modelSel.onchange = () => { sendConfig(); saveSettings(); };
 draftSel.onchange = () => { sendConfig(); saveSettings(); };
+secondSel.onchange = () => { sendConfig(); saveSettings(); };
+claudeSlowChk.onchange = () => { sendConfig(); saveSettings(); };
 deviceSel.onchange = async () => {
   saveSettings();
   if (running) { stop(); await start(); } // re-open capture on the new device
@@ -958,7 +992,7 @@ function handleMessage(msg) {
     const secs = ((msg.transcribe_ms + msg.translate_ms) / 1000).toFixed(1);
     const refining = msg.refining ? '<span class="refining">refining…</span> ' : "";
     c.card.insertAdjacentHTML("beforeend",
-      `<div class="latency">${refining}${secs}s</div>`);
+      `<div class="latency">${refining}<span class="cloud">${msg.claude ? "☁️ " : ""}</span>${secs}s</div>`);
     if (speakChk.checked) speakText(c.rows[c.targets[0]].text, c.targets[0]);
   } else if (msg.type === "translation_revised") {
     const c = cards.get(msg.id);
@@ -970,7 +1004,11 @@ function handleMessage(msg) {
       row.text = text;
       renderFinalRow(c, t);
       row.el.classList.add("revised"); // brief flash marks the swap
+      const cloud = c.card.querySelector(".cloud"); // whose words are on screen
+      if (cloud) cloud.textContent = msg.claude ? "☁️ " : "";
     }
+  } else if (msg.type === "engine") {
+    engineChip.classList.toggle("hidden", !msg.claude);
   } else if (msg.type === "improved") {
     const c = cards.get(msg.id);
     if (!c) return;
@@ -1356,7 +1394,11 @@ function connectWS() {
     const proto = location.protocol === "https:" ? "wss" : "ws";
     ws = new WebSocket(`${proto}://${location.host}/ws`);
     ws.onmessage = (e) => handleMessage(JSON.parse(e.data));
-    ws.onopen = () => { reconnectDelay = 500; sendConfig(); resolve(); };
+    ws.onopen = () => {
+      reconnectDelay = 500;
+      engineChip.classList.add("hidden"); // a new session starts on this Mac
+      sendConfig(); resolve();
+    };
     ws.onerror = reject;
     ws.onclose = () => { settlePlaces(); if (running) scheduleReconnect(); };
   });

@@ -31,7 +31,9 @@ def load(path: Path) -> list[dict]:
         if not line:
             continue
         try:
-            out.append(json.loads(line))
+            rec = json.loads(line)
+            if "event" not in rec:   # e.g. a second pass: not an utterance
+                out.append(rec)
         except json.JSONDecodeError:
             continue      # a torn last line from a session still in progress
     return out

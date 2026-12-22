@@ -191,6 +191,8 @@ async def run(args) -> int:
 
     cfg = {"type": "config", "mode": args.mode, "pause_ms": args.pause_ms,
            "stats": False}
+    if args.second_pass:
+        cfg["second_pass"] = args.second_pass
     if args.speakers or args.names:
         cfg["speakers"] = True
     if args.names:
@@ -267,6 +269,8 @@ def build_parser() -> argparse.ArgumentParser:
     # The app's slider default (static/index.html), so a replay measures what
     # a fresh page runs. Was 700 before 2026-12-16; pass 700 to compare with
     # older traces.
+    p.add_argument("--second-pass", choices=("off", "local", "claude"),
+                   help="who re-reads a finished card (server default: off)")
     p.add_argument("--pause-ms", type=int, default=400)
     p.add_argument("--drain", type=float, default=60.0,
                    help="seconds to wait for in-flight work after the audio ends")

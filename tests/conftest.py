@@ -105,6 +105,37 @@ def no_user_gender_lexicon(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_real_claude(tmp_path, monkeypatch):
+    """Tests must never send anything to the Claude API, even on a machine
+    whose owner has turned it on. `stub_claude` opts in with a double."""
+    import claude_api
+    monkeypatch.delenv("ALLKLARO_CLAUDE", raising=False)
+    monkeypatch.setattr(claude_api, "FLAG_PATH", tmp_path / "no-claude")
+    monkeypatch.setattr(claude_api, "_client", None)
+    monkeypatch.setattr(claude_api, "anthropic", None)
+
+
+@pytest.fixture
+def stub_claude(no_real_claude, monkeypatch):
+    """Claude turned on, answered by a double: records the message lists."""
+    import claude_api
+
+    class Stub:
+        answer = "Claude translation."
+        calls = []
+
+        async def __call__(self, messages):
+            self.calls.append(messages)
+            return self.answer
+
+    stub = Stub()
+    stub.calls = []
+    monkeypatch.setattr(claude_api, "ready", lambda: True)
+    monkeypatch.setattr(claude_api, "translate", stub)
+    return stub
+
+
+@pytest.fixture(autouse=True)
 def no_saved_voices(tmp_path, monkeypatch):
     """Tests must never read the developer's real voice profiles."""
     import speakers
@@ -188,6 +219,10 @@ def fake_ollama(monkeypatch):
         return {"models": [{"name": "gemma3:12b", "size": 8_100_000_000},
                            {"name": "qwen2.5:7b-instruct", "size": 4_700_000_000},
                            {"name": "nomic-embed-text:latest", "size": 274_000_000}]}
+
+    @fake.get("/api/ps")
+    async def ps():
+        return {"models": [{"name": n} for n in record.get("loaded", [])]}
 
     @fake.post("/api/chat")
     async def chat(request: Request):

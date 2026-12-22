@@ -278,7 +278,9 @@ def read_trace(path: Path) -> list[dict]:
         line = line.strip()
         if line:
             try:
-                out.append(json.loads(line))
+                rec = json.loads(line)
+                if "event" not in rec:   # e.g. a second pass: same uid, no card
+                    out.append(rec)
             except json.JSONDecodeError:
                 continue
     return out

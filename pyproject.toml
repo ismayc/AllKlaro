@@ -15,6 +15,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+claude = [
+    "anthropic>=2.25.0",
+]
 lt = [
     "language-tool-python>=3.4.0",
 ]

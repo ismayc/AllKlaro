@@ -29,6 +29,7 @@
               aria-expanded="true">⚙︎</button>
       <div class="status">
         <div class="meter" title="Input level"><div id="meterFill"></div></div>
+        <span id="engine" class="engine hidden" title="This Mac fell behind, so live text goes to Claude (Anthropic) until it catches up">☁️<span class="engine-name"> Sonnet</span></span>
         <span id="statusDot" class="dot"></span><span id="statusText">idle</span>
       </div>
     </div>
@@ -88,6 +89,15 @@
       <label for="draftModel">Draft model</label>
       <select id="draftModel"></select>
     </div>
+    <div class="control" title="When a card is finished, translate it once more as a whole and swap in the better version. Local uses the main model on this Mac">
+      <label for="secondPass">Second pass</label>
+      <select id="secondPass">
+        <option value="off">Off</option>
+        <option value="local" selected>Local (main model)</option>
+      </select>
+    </div>
+    <label id="claudeSlow" class="chk hidden" title="If several cards in a row arrive late, send live text to Claude Sonnet (Anthropic) until this Mac catches up. The text leaves this Mac; the audio does not">
+      <input type="checkbox" id="claudeSlowChk" checked /> ☁️ Sonnet when slow</label>
     <div class="control">
       <label for="fontSize">Text size</label>
       <input type="range" id="fontSize" min="16" max="42" value="22" />
@@ -183,9 +193,10 @@
   <div id="about" class="hidden">
     <div class="about-card">
       <div class="brand">🗣️ AllKlaro</div>
-      <p>Live, fully-local speech translation between German, English, and
+      <p>Live, local-first speech translation between German, English, and
         Spanish. Speech recognition, voice detection, and translation all run
-        on this machine — nothing is sent to the cloud.</p>
+        on this machine. Text goes to Claude (Anthropic) only if the owner
+        turned that on; those cards carry a ☁️. Audio is never sent.</p>
       <p>Tap a translation's 📋 to copy it, or its ✏️ to fix it; corrections
         are remembered and steer future translations. Long-press any word
         for its dictionary entry — gender, plural, and meanings.</p>

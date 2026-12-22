@@ -38,6 +38,22 @@ def extract(name: str) -> str:
     return m.group(0)
 
 
+def run_js(functions: str, call: str, data: dict):
+    """Run functions pulled from app.js under node, with `data` as `i`."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    consts = "\n".join(re.findall(
+        r"^const (?:MIN_DRAFT_BYTES|SECOND_PASS_MODEL) = .*?;$", APP_JS, re.M))
+    out = subprocess.run(
+        [node, "-e", f'{consts}\n{functions}\nconst i = JSON.parse('
+         f'require("fs").readFileSync(0, "utf8"));\n'
+         f"console.log(JSON.stringify({call}));"],
+        input=json.dumps(data), text=True, capture_output=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
 def resolve_pair(saved, models=None, sizes=None, default=DEFAULT):
     """Run the real app.js resolvePair() under node."""
     node = shutil.which("node")

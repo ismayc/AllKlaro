@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>AllKlaro — live, fully-local speech translation</title>
-  <meta name="description" content="Live, fully-local speech translation between German, English, and Spanish. Runs entirely on your Mac — nothing leaves your machine." />
+  <title>AllKlaro — live, local-first speech translation</title>
+  <meta name="description" content="Live, local-first speech translation between German, English, and Spanish. Runs on your Mac; nothing leaves it unless you turn on the optional Claude help." />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🗣️</text></svg>" />
   <link rel="apple-touch-icon" href="apple-touch-icon.png" />
   <!-- The page has its own EN/DE/ES toggle; browser translate prompts only
@@ -13,15 +13,15 @@
   <!-- Link-preview card (iMessage, Slack, social) -->
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="AllKlaro" />
-  <meta property="og:title" content="AllKlaro — live, fully-local speech translation" />
-  <meta property="og:description" content="Live speech translation between German, English, and Spanish that runs entirely on your Mac — nothing leaves your machine." />
+  <meta property="og:title" content="AllKlaro — live, local-first speech translation" />
+  <meta property="og:description" content="Live speech translation between German, English, and Spanish that runs on your Mac. Nothing leaves it unless you turn on the optional Claude help." />
   <meta property="og:url" content="https://ismayc.github.io/AllKlaro/" />
   <meta property="og:image" content="https://ismayc.github.io/AllKlaro/social-card.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="AllKlaro — live, fully-local speech translation" />
-  <meta name="twitter:description" content="Live speech translation between German, English, and Spanish that runs entirely on your Mac — nothing leaves your machine." />
+  <meta name="twitter:title" content="AllKlaro — live, local-first speech translation" />
+  <meta name="twitter:description" content="Live speech translation between German, English, and Spanish that runs on your Mac. Nothing leaves it unless you turn on the optional Claude help." />
   <meta name="twitter:image" content="https://ismayc.github.io/AllKlaro/social-card.png" />
   <style>
     * { box-sizing: border-box; margin: 0; }
@@ -155,19 +155,19 @@
 
   <div class="wrap hero">
     <div class="logo">🗣️ AllKlaro</div>
-    <div class="tagline" data-i18n="tagline">Live, fully-local speech translation<br />between German, English, and Spanish.</div>
+    <div class="tagline" data-i18n="tagline">Live, local-first speech translation<br />between German, English, and Spanish.</div>
     <p class="word-play" data-i18n="wordplay"><b class="en">All</b> (EN) + <b class="de">Klaro!</b> (DE) +
       <b class="es">claro</b> (ES) — everything understood, in all three languages.</p>
     <p class="sub" data-i18n="sub">Someone speaks German or Spanish on your call — two seconds later the
       English translation is streaming onto your screen, color-coded by speaker and
       language. You answer in English; they get German or Spanish back.
-      Nothing ever leaves your machine.</p>
+      Nothing leaves your machine unless you turn on the optional Claude help.</p>
     <div class="cta-row">
       <a class="btn primary" href="#quickstart" data-i18n="cta_start">Get started</a>
       <a class="btn ghost" href="https://github.com/ismayc/AllKlaro" data-i18n="cta_github">View on GitHub</a>
     </div>
     <div class="chips">
-      <span class="chip" data-i18n="chip_local">🔒 <b class="en">100% local</b> — no cloud, no accounts</span>
+      <span class="chip" data-i18n="chip_local">🔒 <b class="en">100% local</b> by default — no cloud, no accounts</span>
       <span class="chip">🍎 Apple Silicon GPU</span>
       <span class="chip" data-i18n="chip_tests">🧪 200+ tests</span>
     </div>
@@ -363,12 +363,12 @@ uv run uvicorn server:app --host 127.0.0.1 --port 8710</pre>
   // friends: https://ismayc.github.io/AllKlaro/?lang=de (or ?lang=es).
   const I18N = {
     de: {
-      tagline: "Live-Sprachübersetzung, komplett lokal —<br />zwischen Deutsch, Englisch und Spanisch.",
+      tagline: "Live-Sprachübersetzung, standardmäßig lokal —<br />zwischen Deutsch, Englisch und Spanisch.",
       wordplay: '<b class="en">All</b> (EN) + <b class="de">Klaro!</b> (DE) + <b class="es">claro</b> (ES) — alles verstanden, in allen drei Sprachen.',
-      sub: "Jemand spricht Deutsch oder Spanisch in deinem Call — zwei Sekunden später läuft die englische Übersetzung über deinen Bildschirm, farblich nach Sprecher und Sprache markiert. Du antwortest auf Englisch; die Gegenseite bekommt Deutsch oder Spanisch. Nichts verlässt jemals deinen Rechner.",
+      sub: "Jemand spricht Deutsch oder Spanisch in deinem Call — zwei Sekunden später läuft die englische Übersetzung über deinen Bildschirm, farblich nach Sprecher und Sprache markiert. Du antwortest auf Englisch; die Gegenseite bekommt Deutsch oder Spanisch. Nichts verlässt deinen Rechner, solange du die optionale Claude-Hilfe nicht einschaltest.",
       cta_start: "Loslegen",
       cta_github: "Auf GitHub ansehen",
-      chip_local: '🔒 <b class="en">100 % lokal</b> — keine Cloud, keine Konten',
+      chip_local: '🔒 <b class="en">100 % lokal</b> als Standard — keine Cloud, keine Konten',
       chip_tests: "🧪 Über 200 Tests",
       them: "Die andere Seite", you: "Du", them2: "Die andere Seite",
       features_h2: "✨ Was es kann",
@@ -441,12 +441,12 @@ uv run uvicorn server:app --host 127.0.0.1 --port 8710</pre>
       footer: '<a href="https://github.com/ismayc/AllKlaro">GitHub</a> · <a href="https://github.com/ismayc/AllKlaro#-troubleshooting">Fehlerbehebung</a> · Gebaut mit <a href="https://github.com/ml-explore/mlx-examples">mlx-whisper</a>, <a href="https://github.com/snakers4/silero-vad">Silero VAD</a> und <a href="https://ollama.com">Ollama</a>.',
     },
     es: {
-      tagline: "Traducción de voz en vivo, totalmente local —<br />entre alemán, inglés y español.",
+      tagline: "Traducción de voz en vivo, local por defecto —<br />entre alemán, inglés y español.",
       wordplay: '<b class="en">All</b> (EN) + <b class="de">Klaro!</b> (DE) + <b class="es">claro</b> (ES) — todo entendido, en los tres idiomas.',
-      sub: "Alguien habla alemán o español en tu llamada — dos segundos después la traducción al inglés va apareciendo en tu pantalla, con colores según hablante e idioma. Tú respondes en inglés; la otra persona recibe alemán o español. Nada sale nunca de tu equipo.",
+      sub: "Alguien habla alemán o español en tu llamada — dos segundos después la traducción al inglés va apareciendo en tu pantalla, con colores según hablante e idioma. Tú respondes en inglés; la otra persona recibe alemán o español. Nada sale de tu equipo salvo que actives la ayuda opcional de Claude.",
       cta_start: "Comenzar",
       cta_github: "Ver en GitHub",
-      chip_local: '🔒 <b class="en">100 % local</b> — sin nube, sin cuentas',
+      chip_local: '🔒 <b class="en">100 % local</b> por defecto — sin nube, sin cuentas',
       chip_tests: "🧪 Más de 200 pruebas",
       them: "La otra persona", you: "Tú", them2: "La otra persona",
       features_h2: "✨ Qué hace",

@@ -2,12 +2,12 @@
 
 <img src="docs/logo.png" width="96" align="right" alt="AllKlaro logo" />
 
-**Live, fully-local speech translation between German, English, and Spanish.**
+**Live, local-first speech translation between German, English, and Spanish.**
 
 > ***All*** *(EN)* + ***Klaro!*** *(DE)* + ***claro*** *(ES)* — everything
 > understood, in all three languages.
 
-![local](https://img.shields.io/badge/privacy-100%25%20local-3ecf8e)
+![local](https://img.shields.io/badge/privacy-local%20by%20default-3ecf8e)
 ![platform](https://img.shields.io/badge/platform-Apple%20Silicon-4fa3ff)
 ![tests](https://img.shields.io/badge/tests-200%2B%20passing-f5a623)
 
@@ -17,8 +17,9 @@
 
 Someone speaks German or Spanish on your call — two seconds later the English
 translation is streaming onto your screen, color-coded by speaker and language.
-You answer in English; they get German or Spanish back. Nothing ever leaves
-your machine: speech
+You answer in English; they get German or Spanish back. Nothing leaves
+your machine unless you turn on the optional
+[Claude help](#️-claude-sonnet-optional): speech
 recognition runs on the Mac's GPU ([mlx-whisper](https://github.com/ml-explore/mlx-examples)
 `large-v3-turbo`, with [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)
 doing the live partials), voice detection is neural ([Silero VAD](https://github.com/snakers4/silero-vad)),
@@ -39,6 +40,7 @@ by default) that sees the conversation's recent context.
 | 🧠 **Context-aware** | Translations see the recent conversation, so pronouns and topics resolve correctly |
 | 🧩 **German-aware pausing** | Verb-final sentences chopped by a short pause are re-joined and re-translated whole |
 | ⚡ **Draft + refine** | A small model streams a translation instantly; the main model re-translates behind the scenes and swaps in its better answer |
+| 🔁 **Second pass** | A sentence cut by pauses is first translated piece by piece. When the card is finished, the main model reads it once more as a whole and swaps in the better version |
 | ✏️ **Correctable** | Edit any translation in place — corrections are saved locally and steer future translations of similar sentences (few-shot retrieval) |
 | 📋 **One-tap copy** | Every finished translation carries a copy button — no text selection, a ✓ confirms it landed on the clipboard |
 | 📖 **Learner tools** | One-click **Summarize** (summary + vocabulary list) and Markdown **Export** for later review |
@@ -206,7 +208,15 @@ conversation gets the full screen):
   it with a green flash. Defaults to the smallest installed model above the
   4 GB trust line; set **Off** for single-pass translation. Edits you make
   always win over the refinement.
-- **Pause** — silence that ends an utterance (default 700 ms). Fragments cut
+- **Second pass** — when a card can no longer grow, the main model translates
+  it once more as a whole. On 253 cards from a real hour (December 22, 2026,
+  blind judge), `gemma4:26b` made a major error on 22 cards piece by piece and
+  on 13 as a whole. It starts only in a quiet moment, but a card that arrives while
+  it runs can be a little later: in one 4-minute test the last word came after
+  1.2 s at the median (1.0 s without it) and 2.8 s at the 90th percentile
+  (1.8 s without it). It replaces the per-piece refinement above. When `gemma4:26b` is
+  installed, the page starts on it with no draft model.
+- **Pause** — silence that ends an utterance (default 400 ms). Fragments cut
   mid-sentence are auto-merged with the speaker's next utterance.
 - **Speak** — auto-read translations aloud (capture mutes itself while
   speaking). Independent of tap-to-hear, which always works.
@@ -553,6 +563,32 @@ The speed and correctness machinery, for the curious:
   its grammar/agreement findings feed the same corrective re-ask,
   filtered to hard grammar rules so style opinions never trigger
   re-translations.
+
+## ☁️ Claude Sonnet (optional)
+
+Off unless you turn it on, because it sends the **text** of the conversation to
+Anthropic. Audio never leaves your Mac.
+
+```bash
+uv sync --extra claude          # add any other extras you use to this line
+ant auth login                  # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+mkdir -p ~/.config/allklaro && touch ~/.config/allklaro/claude   # or run with ALLKLARO_CLAUDE=1
+```
+
+Restart the server, and two settings appear:
+
+- **Second pass → Claude Sonnet 5.6** — Sonnet reads each finished card instead
+  of the local model. In the comparison above it left a major error on 3 of the
+  253 cards. Expect about $0.75 for an hour of conversation.
+- **Sonnet when slow** (ticked by default) — after three cards in a row arrive
+  more than 6 s late, or when the local model says nothing for 8 s, live text
+  goes to Sonnet too, and **☁️ Sonnet** shows at the top. Every minute the app
+  tests the local model and goes back when it is quick again. Expect about
+  $1.90 for a full hour in this state.
+
+Cards that Sonnet translated carry a ☁️. If Claude cannot answer, the local
+model does. A sentence that Sonnet declines is retried on another Claude model
+(server-side fallbacks). Delete the file to turn all of this off.
 
 ## 📉 When it falls behind (pipeline instrumentation)
 
