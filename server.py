@@ -214,6 +214,17 @@ EARLY_SOURCE_MODES = ("auto", "auto-de-en", "de-en")
 # this far behind, the cards matter more than the preview.
 EARLY_MAX_QUEUE = 1
 TRAILING_BLANK_RE = re.compile(r"\s*_{3,}[\s.,;:!?…]*$")
+# A partial this short is too little to translate (and often a mis-hearing:
+# the demo of 2026-12-24 had "Felt deck." answered as a chat).
+EARLY_MIN_WORDS = 3
+# gemma4 sometimes answers a fragment instead of translating it: "I am sorry,
+# but I cannot translate "Felt deck" as it is not German. Please provide
+# German speech." These phrases matched none of 1,640 saved translations of
+# the Berlin snapshots; a bare "I can't" did (real speech), so it is left out.
+EARLY_REPLY_RE = re.compile(
+    r"\b(I(?:'m| am) sorry|(?:cannot|can't|can not|unable to) translate"
+    r"|please provide|(?:is|are) not (?:in )?German|as an AI"
+    r"|no German (?:text|speech))", re.I)
 # A card can still grow until this long after its translation landed. The next
 # card starting also ends the wait.
 SETTLE_SEC = 4.0
@@ -374,6 +385,15 @@ SENTENCE_END_RE = re.compile(r"[.!?…]['\")\]]?\s*$")
 # utterances end in no punctuation at all, so this is the *majority* of the
 # merge opportunity, not an edge case.
 ELLIPSIS_END_RE = re.compile(r"(\.\.\.|…)['\")\]]?\s*$")
+# Cards by sentence also end at a trailing ellipsis or dash once the card is
+# long. Chester, 2026-12-24, after watching long cards run on through "...":
+# "It is fine to break at ... or an emdash for the card." But Whisper writes
+# "..." at most cuts in continuous speech, mid-clause ("Die sind halt..." |
+# "jetzt noch nicht gepflanzt."): on the Berlin slice a break at every one
+# removed 19 of 20 joins. He chose a floor of 15 words, which there gave
+# 37 cards, longest 34 words (was 58), with 6 cuts at "...".
+CARD_BREAK_END_RE = re.compile(r"(\.\.\.|…|—|–)['\")\]]?\s*$")
+CARD_BREAK_MIN_WORDS = 15
 # ...and a question is the opposite of both: it is finished AND it hands the
 # turn to someone else, so it closes the merge window (see yields_turn).
 QUESTION_END_RE = re.compile(r"\?['\")\]]?\s*$")
@@ -402,10 +422,15 @@ def sentence_continues(prev_text: str, text: str) -> bool:
     """True when `text` finishes a sentence that `prev_text` left open.
 
     The whole merge rule of the "sentence" card mode: the earlier chunk has
-    no closing punctuation (or trails off in an ellipsis), or the new chunk
-    opens in lowercase. A soft_max cut or a short reply alone no longer joins
-    two chunks, because both happen between finished sentences too.
+    no closing punctuation, or the new chunk opens in lowercase. A soft_max
+    cut or a short reply alone no longer joins two chunks, because both
+    happen between finished sentences too. A card of CARD_BREAK_MIN_WORDS
+    or more that trails off in an ellipsis or a dash ends there, even before
+    a lowercase start.
     """
+    if (CARD_BREAK_END_RE.search(prev_text)
+            and len(prev_text.split()) >= CARD_BREAK_MIN_WORDS):
+        return False
     return not looks_finished(prev_text) or continues_previous(text)
 
 
@@ -4261,6 +4286,7 @@ async def ws_endpoint(ws: WebSocket):
     def wants_early(text: str) -> bool:
         return (early_mode != "off" and not early_busy
                 and mode in EARLY_SOURCE_MODES
+                and len(text.split()) >= EARLY_MIN_WORDS
                 and whisper_pending <= EARLY_MAX_QUEUE
                 and detect_language(text) == "de")
 
@@ -4273,7 +4299,8 @@ async def ws_endpoint(ws: WebSocket):
         try:
             out = await translate_early(
                 text, claude_api.MODEL if by_claude else model)
-            shown = early_display(out) if out else ""
+            reply = bool(out) and bool(EARLY_REPLY_RE.search(out))
+            shown = early_display(out) if out and not reply else ""
             # Stale once the utterance was cut: its card is coming instead.
             sent = bool(shown) and after == uid
             if sent:
@@ -4281,7 +4308,7 @@ async def ws_endpoint(ws: WebSocket):
                                      "text": shown, "after": after})
             trace({"event": "early", "t": round(time.time(), 3),
                    "after": after, "claude": by_claude, "sent": sent,
-                   "blank": "___" in shown,
+                   "blank": "___" in shown, "reply": reply,
                    "ms": int((loop.time() - started) * 1000)})
         finally:
             early_busy = False

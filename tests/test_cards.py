@@ -22,12 +22,40 @@ STATIC = Path(__file__).parent.parent / "static"
 def test_sentence_continues_reads_both_halves_of_the_evidence():
     assert srv.sentence_continues("Wir waren gestern im Garten und",
                                   "Haben dort gesessen.")       # no end mark
-    assert srv.sentence_continues("Er sagte, dass er...",
-                                  "Morgen kommt.")              # trails off
     assert srv.sentence_continues("Wir waren im Bereich des Gartens.",
                                   "ausgestreut, damit es abläuft.")  # lowercase
     assert not srv.sentence_continues("Das war klar.", "Wir sehen uns morgen.")
     assert not srv.sentence_continues("Kommst du mit?", "Ja.")
+
+
+LONG_CARD = ("Und dann haben wir im Garten hinten beim alten Zaun die ganzen "
+        "Pflanzkästen noch einmal neu hingestellt, und das ist")   # 20 words
+
+
+@pytest.mark.parametrize("end", ["...", "…", " —", " –", '..."'])
+def test_a_long_card_ends_at_an_ellipsis_or_a_dash(end):
+    """Chester, 2026-12-24: "It is fine to break at ... or an emdash for the
+    card." Once the card is long, not even a lowercase start joins."""
+    assert not srv.sentence_continues(LONG_CARD + end, "dann ist eben so")
+    assert not srv.sentence_continues(LONG_CARD + end, "Dann ist eben so.")
+
+
+def test_a_short_fragment_still_joins_across_an_ellipsis():
+    """Whisper writes "..." at most cuts in continuous speech, mid-clause."""
+    assert srv.sentence_continues("Die sind halt...",
+                                  "jetzt noch nicht gepflanzt.")
+    assert srv.sentence_continues("Die sind halt —", "Jetzt noch nicht.")
+
+
+def test_the_word_floor_is_where_the_break_starts():
+    words = " ".join(["Wort"] * (srv.CARD_BREAK_MIN_WORDS - 1))
+    assert srv.sentence_continues(words + "...", "und weiter")
+    assert not srv.sentence_continues(words + " Wort...", "und weiter")
+
+
+def test_a_hyphen_is_not_a_dash():
+    """A trailing hyphen is a word cut in two ("Plastik-"), not a pause."""
+    assert srv.sentence_continues(LONG_CARD + " Plastik-", "boxen darunter")
 
 
 def test_the_server_knows_both_card_modes():
@@ -95,6 +123,17 @@ def test_a_lowercase_start_joins_across_a_full_stop_by_sentence(
                                "Den Kies haben sie im Bereich des Gartens.",
                                "ausgestreut, damit das Wasser abläuft.")
     assert second["replaces"] == first["id"]
+
+
+def test_a_trailing_ellipsis_starts_a_new_card_by_sentence(client,
+                                                            stub_transcribe):
+    """By paragraph the lowercase start joins them; by sentence the ellipsis
+    ends the card."""
+    args = (LONG_CARD + "...", "dann kommt da ein Rohr.")
+    _, para = two_chunks(client, stub_transcribe, "paragraph", *args)
+    _, sent = two_chunks(client, stub_transcribe, "sentence", *args)
+    assert "replaces" in para
+    assert "replaces" not in sent
 
 
 def test_a_short_reply_is_its_own_card_by_sentence(client, stub_transcribe):

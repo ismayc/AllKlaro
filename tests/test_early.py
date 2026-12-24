@@ -251,6 +251,57 @@ def test_an_empty_answer_shows_nothing(client, stub_transcribe, early_model,
     assert rec["sent"] is False and rec["blank"] is False
 
 
+def test_a_partial_under_three_words_is_not_translated(client,
+                                                        stub_transcribe,
+                                                        early_model):
+    stub_transcribe.result = {"text": "Felt deck.", "language": "de"}
+    with client.websocket_connect("/ws") as ws:
+        configure(ws, early="local")
+        still_talking(ws)
+        collect_until_bounded(ws, "partial")
+    assert early_model.calls == []
+
+
+def test_an_assistant_reply_is_dropped(client, stub_transcribe, early_model,
+                                       trace_file):
+    """Seen in the demo of 2026-12-24: gemma4 answered instead of
+    translating, and the answer reached the screen."""
+    early_model.answer = ('I am sorry, but I cannot translate "Felt deck" '
+                          'as it is not German.')
+    stub_transcribe.result = {"text": GERMAN, "language": "de"}
+    with client.websocket_connect("/ws") as ws:
+        configure(ws, early="local")
+        still_talking(ws)
+        msgs = collect_until_bounded(ws, "partial")
+        import time
+        time.sleep(0.2)
+    assert not any(m["type"] == "partial_translation" for m in msgs)
+    rec = next(r for r in trace_records(trace_file) if r.get("event") == "early")
+    assert rec["sent"] is False and rec["reply"] is True
+
+
+@pytest.mark.parametrize("text", [
+    'I am sorry, but I cannot translate "Felt deck" as it is not German.',
+    "I'm sorry, I only translate German speech.",
+    "Please provide the German text you would like translated.",
+    "This is not German.",
+    "As an AI, I cannot know what comes next.",
+    "There is no German text here.",
+])
+def test_the_reply_filter_catches_assistant_phrases(text):
+    assert srv.EARLY_REPLY_RE.search(text)
+
+
+@pytest.mark.parametrize("text", [
+    "I can't ___ it by myself anymore.",
+    "I cannot go there today.",
+    "Sorry, we were late.",
+    "Please come in.",
+])
+def test_the_reply_filter_leaves_speech_alone(text):
+    assert not srv.EARLY_REPLY_RE.search(text)
+
+
 def test_an_unknown_early_value_is_ignored(client, stub_transcribe,
                                            early_model):
     stub_transcribe.result = {"text": GERMAN, "language": "de"}
