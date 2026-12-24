@@ -103,6 +103,13 @@
         <option value="paragraph">By paragraph</option>
       </select>
     </div>
+    <div class="control" title="Experimental: translate the live German line while the sentence is still being spoken. ___ marks a verb that has not been said yet; it blinks when it fills in. Claude sends the live text to Anthropic">
+      <label for="early">Early translation</label>
+      <select id="early">
+        <option value="off" selected>Off</option>
+        <option value="local">Local (main model)</option>
+      </select>
+    </div>
     <label id="claudeSlow" class="chk hidden" title="If several cards in a row arrive late, send live text to Claude Sonnet (Anthropic) until this Mac catches up. The text leaves this Mac; the audio does not">
       <input type="checkbox" id="claudeSlowChk" checked /> ☁️ Sonnet when slow</label>
     <div class="control">
@@ -160,7 +167,8 @@
   </main>
 
   <div id="partialBar" class="hidden">
-    <span class="pulse"></span><span id="partialText"></span>
+    <span class="pulse"></span>
+    <div class="partialLines"><span id="partialText"></span><span id="partialTr" class="early hidden"></span></div>
   </div>
 
   <!-- Pipeline overlay: the numbers behind "it can't keep up". Read-only and

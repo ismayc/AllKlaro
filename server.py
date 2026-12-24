@@ -190,6 +190,30 @@ SECOND_PASS = ("off", "local", "claude")
 # sends "sentence" by default; a client that sends nothing (the replay tools,
 # the tests) keeps "paragraph", so earlier measurements stay comparable.
 CARD_MODES = ("sentence", "paragraph")
+# Early translation (off by default): the live German line, translated while
+# the sentence is still running, with ___ where a verb has not been spoken.
+# Chester's idea, 2026-12-24. Measured offline that day on 328 snapshots of
+# the Berlin recording, blind Sonnet judge: plain translation of an unfinished
+# sentence misled the reader in 16.8 to 18.9% of snapshots ("Die sind halt"
+# -> "That's just how they are."); this prompt in 4.6 to 5.8% with gemma4:26b
+# and 0.6% with Claude Sonnet. Both leave a blank for a verb already heard in
+# about 11 to 17% of snapshots; the next snapshot or the finished card
+# replaces it. A revised prompt did not reduce that and is not used.
+EARLY_MODES = ("off", "local", "claude")
+EARLY_SYSTEM = (
+    "You translate live German speech into English while the speaker is "
+    "still talking. You get the words spoken so far of a sentence that is "
+    "NOT finished. Translate only what is already clear. German often puts "
+    "the main verb, a past participle, an infinitive, or a separable verb "
+    "prefix at the end of the clause. If the English needs such a word and "
+    "it has not been spoken yet, write ___ in its place. Never guess a "
+    "missing word. Output only the English text.")
+# Modes whose live line is German speech to be read in English.
+EARLY_SOURCE_MODES = ("auto", "auto-de-en", "de-en")
+# The early line is extra work on the GPU that Whisper needs; when finals are
+# this far behind, the cards matter more than the preview.
+EARLY_MAX_QUEUE = 1
+TRAILING_BLANK_RE = re.compile(r"\s*_{3,}[\s.,;:!?…]*$")
 # A card can still grow until this long after its translation landed. The next
 # card starting also ends the wait.
 SETTLE_SEC = 4.0
@@ -363,6 +387,15 @@ def looks_finished(text: str) -> bool:
     fragment merging lives.
     """
     return bool(SENTENCE_END_RE.search(text)) and not ELLIPSIS_END_RE.search(text)
+
+
+def early_display(text: str) -> str:
+    """A blank at the very end only says "more is coming": show it as an
+    ellipsis, and keep ___ for a gap inside the sentence, where the reader
+    needs to see that a word is missing (69% of blanks in the offline test
+    were at the end)."""
+    out = TRAILING_BLANK_RE.sub("…", text.strip())
+    return "" if out == "…" else out
 
 
 def sentence_continues(prev_text: str, text: str) -> bool:
@@ -2767,6 +2800,29 @@ async def prewarm_model(model: str) -> None:
                     model, exc)
 
 
+async def translate_early(text: str, model: str) -> str | None:
+    """English for the live German line, blanks and all; None on failure."""
+    messages = [{"role": "system", "content": EARLY_SYSTEM},
+                {"role": "user", "content": text}]
+    if model == claude_api.MODEL:
+        return await claude_api.translate(messages)
+    body = {"model": model, "messages": messages, "stream": False,
+            "options": {"temperature": 0.2, "num_ctx": OLLAMA_NUM_CTX},
+            "keep_alive": "60m"}
+    if any(k in model.lower() for k in REASONING_MODELS):
+        body["think"] = False
+    try:
+        async with ollama_client() as client:
+            r = await client.post("/api/chat", json=body, timeout=30)
+            if r.status_code != 200:
+                log.warning("early translation failed: %s", r.text[:200])
+                return None
+            return r.json().get("message", {}).get("content", "").strip() or None
+    except Exception as exc:
+        log.warning("early translation failed: %s", exc)
+        return None
+
+
 async def translate_once(text: str, source: str, target: str, model: str,
                          history: list[dict] | None = None,
                          revise: tuple[str, str] | None = None,
@@ -3163,6 +3219,8 @@ async def ws_endpoint(ws: WebSocket):
     draft_model = None               # fast first-pass model; None = single-pass
     second_pass = "off"              # who re-reads a finished card (SECOND_PASS)
     cards = "paragraph"              # how chunks join into cards (CARD_MODES)
+    early_mode = "off"               # who translates the live line (EARLY_MODES)
+    early_busy = False               # one early translation at a time
     claude_when_slow = False         # may live translation move to Claude?
     on_claude = False                # ...and it has
     switches = 0                     # so an old way-back task knows it is old
@@ -4191,12 +4249,42 @@ async def ws_endpoint(ws: WebSocket):
             if text and not HALLUCINATION_RE.match(text):
                 await safe_send(ws, {"type": "partial", "text": text,
                                      "after": after})
+                if wants_early(text):
+                    in_background(send_early(text, after))
         except Exception:
             log.exception("partial transcription failed")
         finally:
             partial_busy = False
             if not fast:
                 busy = False
+
+    def wants_early(text: str) -> bool:
+        return (early_mode != "off" and not early_busy
+                and mode in EARLY_SOURCE_MODES
+                and whisper_pending <= EARLY_MAX_QUEUE
+                and detect_language(text) == "de")
+
+    async def send_early(text: str, after: int):
+        """Translate the live line while its sentence is still running."""
+        nonlocal early_busy
+        early_busy = True
+        started = loop.time()
+        by_claude = early_mode == "claude"
+        try:
+            out = await translate_early(
+                text, claude_api.MODEL if by_claude else model)
+            shown = early_display(out) if out else ""
+            # Stale once the utterance was cut: its card is coming instead.
+            sent = bool(shown) and after == uid
+            if sent:
+                await safe_send(ws, {"type": "partial_translation",
+                                     "text": shown, "after": after})
+            trace({"event": "early", "t": round(time.time(), 3),
+                   "after": after, "claude": by_claude, "sent": sent,
+                   "blank": "___" in shown,
+                   "ms": int((loop.time() - started) * 1000)})
+        finally:
+            early_busy = False
 
     async def send_heard(audio: np.ndarray, my_uid: int):
         """What was just said, on screen before Whisper gets to it.
@@ -4270,6 +4358,10 @@ async def ws_endpoint(ws: WebSocket):
                             second_pass = "local"
                     if cfg.get("cards") in CARD_MODES:
                         cards = cfg["cards"]
+                    if cfg.get("early") in EARLY_MODES:
+                        early_mode = cfg["early"]
+                        if early_mode == "claude" and not claude_api.ready():
+                            early_mode = "local"
                     if "claude_when_slow" in cfg:
                         claude_when_slow = (bool(cfg["claude_when_slow"])
                                             and claude_api.ready())

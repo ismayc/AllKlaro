@@ -221,6 +221,18 @@ main {
   color: var(--muted); font-style: italic; font-size: 17px;
 }
 #partialBar.hidden { display: none; }
+.partialLines { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+/* Early translation of the live line: upright and brighter than the German,
+   since it is the line being read. A blank is a gap, not text; a fill blinks
+   so the eye goes back to the verb that just arrived. */
+.early { color: var(--en); font-style: normal; }
+.early.hidden { display: none; }
+.early .blank { color: var(--muted); letter-spacing: 1px; }
+.early.filled { animation: earlyFill 0.9s ease-out 2; }
+@keyframes earlyFill {
+  0% { background: rgba(62, 207, 142, 0.35); }
+  100% { background: transparent; }
+}
 /* Pipeline overlay — a diagnostic readout, deliberately unobtrusive:
    pinned out of the reading column. It used to be click-through so a tap on
    a card underneath always landed; now the tap dismisses the box instead.

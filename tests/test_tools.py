@@ -330,6 +330,14 @@ def test_replay_leaves_the_card_mode_to_the_server_unless_asked():
         p.parse_args(["--cards", "words"])
 
 
+def test_replay_leaves_early_translation_to_the_server_unless_asked():
+    p = replay.build_parser()
+    assert p.parse_args([]).early is None
+    assert p.parse_args(["--early", "local"]).early == "local"
+    with pytest.raises(SystemExit):
+        p.parse_args(["--early", "always"])
+
+
 def test_fetch_models_reads_the_same_endpoint_the_ui_does(monkeypatch):
     seen = {}
 

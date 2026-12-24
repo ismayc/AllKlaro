@@ -66,6 +66,8 @@ const statusText = document.getElementById("statusText");
 const meterFill = document.getElementById("meterFill");
 const partialBar = document.getElementById("partialBar");
 const partialText = document.getElementById("partialText");
+const partialTr = document.getElementById("partialTr");
+const earlySel = document.getElementById("early");
 const bigText = document.getElementById("bigText");
 const controls = document.getElementById("controls");
 const controlsBtn = document.getElementById("controlsBtn");
@@ -110,6 +112,7 @@ function saveSettings() {
     draft: draftSel.value,
     secondPass: secondSel.value,
     cards: cardsSel.value,
+    early: earlySel.value,
     claudeSlow: claudeSlowChk.checked,
     deviceLabel: deviceSel.selectedOptions[0]?.textContent || "",
     fontSize: fontSize.value,
@@ -136,6 +139,7 @@ if (saved.gist === false) gistChk.checked = false;
 if (saved.claudeSlow === false) claudeSlowChk.checked = false;
 if (saved.secondPass === "off") secondSel.value = "off";
 if (saved.cards === "paragraph") cardsSel.value = "paragraph";
+if (saved.early === "local") earlySel.value = "local";
 if (saved.speakers) speakersChk.checked = true;
 if (saved.names) namesChk.checked = speakersChk.checked = true;
 if (saved.gistCollapsed) {
@@ -327,6 +331,8 @@ function offerClaude(ready) {
   if (!ready) return;
   secondSel.add(new Option("☁️ Claude Sonnet 5.6", "claude"));
   if (saved.secondPass === "claude") secondSel.value = "claude";
+  earlySel.add(new Option("☁️ Claude Sonnet 5.6", "claude"));
+  if (saved.early === "claude") earlySel.value = "claude";
 }
 
 // Link to the owner's tailnet page index. The URL is served from a local file
@@ -407,6 +413,7 @@ function sendConfig() {
                              model: modelSel.value, draft_model: draftSel.value,
                              second_pass: secondSel.value,
                              cards: cardsSel.value,
+                             early: earlySel.value,
                              // The server ignores this when Claude is off.
                              claude_when_slow: claudeSlowChk.checked,
                              stats: statsChk.checked,
@@ -465,6 +472,7 @@ addressSel.onchange = () => { sendConfig(); saveSettings(); };
 modelSel.onchange = () => { sendConfig(); saveSettings(); };
 draftSel.onchange = () => { sendConfig(); saveSettings(); };
 cardsSel.onchange = () => { sendConfig(); saveSettings(); };
+earlySel.onchange = () => { sendConfig(); saveSettings(); };
 secondSel.onchange = () => { sendConfig(); saveSettings(); };
 claudeSlowChk.onchange = () => { sendConfig(); saveSettings(); };
 deviceSel.onchange = async () => {
@@ -943,6 +951,7 @@ lookupSpeak.onclick = () =>
 // Live partial text: bottom bar normally; in focus mode an in-feed card so
 // the incoming speech sits near mid-screen with the translations.
 let partialCard = null;
+let earlyText = "";  // the early translation now on the live line
 
 function showPartial(text) {
   if (focusChk.checked) {
@@ -951,8 +960,11 @@ function showPartial(text) {
     if (!partialCard) {
       partialCard = document.createElement("div");
       partialCard.className = "card partial";
+      const tr = document.createElement("div");
+      tr.className = "early hidden";
+      partialCard.append(document.createElement("span"), tr);
     }
-    partialCard.textContent = text;
+    partialCard.firstChild.textContent = text;
     feed.appendChild(partialCard); // re-append keeps it below the newest card
     followFeed();
   } else {
@@ -964,6 +976,39 @@ function showPartial(text) {
 function clearPartial() {
   partialBar.classList.add("hidden");
   partialCard?.remove();
+  earlyText = "";
+  for (const el of [partialTr, partialCard?.lastChild]) {
+    el?.replaceChildren();
+    el?.classList.add("hidden");
+  }
+}
+
+// Early translation of the live line. "___" is drawn as a gap; when a later
+// version has fewer gaps, a verb arrived, and the line blinks.
+const countBlanks = (t) => (t.match(/_{3,}/g) || []).length;
+
+function showEarly(text) {
+  const el = focusChk.checked ? partialCard?.lastChild : partialTr;
+  if (!el) return;
+  const filled = countBlanks(earlyText) > countBlanks(text);
+  earlyText = text;
+  el.replaceChildren();
+  for (const part of text.split(/(_{3,})/)) {
+    if (/^_{3,}$/.test(part)) {
+      const gap = document.createElement("span");
+      gap.className = "blank";
+      gap.textContent = "___";
+      el.appendChild(gap);
+    } else if (part) {
+      el.appendChild(document.createTextNode(part));
+    }
+  }
+  el.classList.remove("hidden");
+  if (filled) {
+    el.classList.remove("filled");
+    void el.offsetWidth; // restart the animation
+    el.classList.add("filled");
+  }
 }
 
 function handleMessage(msg) {
@@ -971,6 +1016,9 @@ function handleMessage(msg) {
     // Decoded before its utterance was cut: those words hold a card already.
     if (msg.after != null && msg.after < lastSegment) return;
     showPartial(msg.text);
+  } else if (msg.type === "partial_translation") {
+    if (msg.after != null && msg.after < lastSegment) return;
+    showEarly(msg.text);
   } else if (msg.type === "segment_start") {
     lastSegment = msg.id;
     holdPlace(msg.id);
