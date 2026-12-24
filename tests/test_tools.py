@@ -321,6 +321,15 @@ def test_unset_draft_model_is_distinguishable_from_an_empty_one():
         == "qwen2.5:7b-instruct"
 
 
+def test_replay_leaves_the_card_mode_to_the_server_unless_asked():
+    """Unset sends nothing, so older replays keep the server's paragraphs."""
+    p = replay.build_parser()
+    assert p.parse_args([]).cards is None
+    assert p.parse_args(["--cards", "sentence"]).cards == "sentence"
+    with pytest.raises(SystemExit):
+        p.parse_args(["--cards", "words"])
+
+
 def test_fetch_models_reads_the_same_endpoint_the_ui_does(monkeypatch):
     seen = {}
 

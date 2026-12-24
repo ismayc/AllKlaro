@@ -96,6 +96,13 @@
         <option value="local" selected>Local (main model)</option>
       </select>
     </div>
+    <div class="control" title="By sentence: a new card starts when a sentence ends, so you can read as it is spoken. By paragraph: cards keep growing while the same person talks">
+      <label for="cards">Cards</label>
+      <select id="cards">
+        <option value="sentence" selected>By sentence</option>
+        <option value="paragraph">By paragraph</option>
+      </select>
+    </div>
     <label id="claudeSlow" class="chk hidden" title="If several cards in a row arrive late, send live text to Claude Sonnet (Anthropic) until this Mac catches up. The text leaves this Mac; the audio does not">
       <input type="checkbox" id="claudeSlowChk" checked /> ☁️ Sonnet when slow</label>
     <div class="control">

@@ -193,6 +193,8 @@ async def run(args) -> int:
            "stats": False}
     if args.second_pass:
         cfg["second_pass"] = args.second_pass
+    if args.cards:
+        cfg["cards"] = args.cards
     if args.speakers or args.names:
         cfg["speakers"] = True
     if args.names:
@@ -271,6 +273,9 @@ def build_parser() -> argparse.ArgumentParser:
     # older traces.
     p.add_argument("--second-pass", choices=("off", "local", "claude"),
                    help="who re-reads a finished card (server default: off)")
+    p.add_argument("--cards", choices=("sentence", "paragraph"),
+                   help="how chunks join into cards (server default: "
+                        "paragraph; the page sends sentence)")
     p.add_argument("--pause-ms", type=int, default=400)
     p.add_argument("--drain", type=float, default=60.0,
                    help="seconds to wait for in-flight work after the audio ends")

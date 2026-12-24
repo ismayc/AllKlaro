@@ -181,6 +181,15 @@ REFINE_MAX_IN_FLIGHT = int(os.environ.get("ALLKLARO_REFINE_MAX_IN_FLIGHT", "2"))
 # hour (blind judge): translating each finished card once more, whole, took
 # gemma4:26b from 22 cards with a major error to 13; Claude Sonnet had 3.
 SECOND_PASS = ("off", "local", "claude")
+# How chunks join into cards. "paragraph" is the merge chain below: a card
+# grows through micro-pauses, interjections, and soft_max cuts until it reads
+# like a batch transcript's paragraph. "sentence" (Chester, 2026-12-24, after
+# a live hour: "it hops back into a paragraph format more often than I would
+# like") joins a chunk only when the text says the sentence is not over, so a
+# card ends where its sentence ends and he reads as it is produced. The page
+# sends "sentence" by default; a client that sends nothing (the replay tools,
+# the tests) keeps "paragraph", so earlier measurements stay comparable.
+CARD_MODES = ("sentence", "paragraph")
 # A card can still grow until this long after its translation landed. The next
 # card starting also ends the wait.
 SETTLE_SEC = 4.0
@@ -354,6 +363,17 @@ def looks_finished(text: str) -> bool:
     fragment merging lives.
     """
     return bool(SENTENCE_END_RE.search(text)) and not ELLIPSIS_END_RE.search(text)
+
+
+def sentence_continues(prev_text: str, text: str) -> bool:
+    """True when `text` finishes a sentence that `prev_text` left open.
+
+    The whole merge rule of the "sentence" card mode: the earlier chunk has
+    no closing punctuation (or trails off in an ellipsis), or the new chunk
+    opens in lowercase. A soft_max cut or a short reply alone no longer joins
+    two chunks, because both happen between finished sentences too.
+    """
+    return not looks_finished(prev_text) or continues_previous(text)
 
 
 def continues_previous(text: str) -> bool:
@@ -3142,6 +3162,7 @@ async def ws_endpoint(ws: WebSocket):
     model = DEFAULT_MODEL
     draft_model = None               # fast first-pass model; None = single-pass
     second_pass = "off"              # who re-reads a finished card (SECOND_PASS)
+    cards = "paragraph"              # how chunks join into cards (CARD_MODES)
     claude_when_slow = False         # may live translation move to Claude?
     on_claude = False                # ...and it has
     switches = 0                     # so an old way-back task knows it is old
@@ -3537,6 +3558,7 @@ async def ws_endpoint(ws: WebSocket):
             # hold, since a card has one direction and a bounded prompt.
             replaces = None
             by_voice = bool(meta.get("by_voice"))
+            by_sentence = meta.get("cards") == "sentence"
             heard = await voice if voice is not None else {}
             cos, who = heard.get("cos"), heard.get("name")
             if who and prev and prev.get("voice"):
@@ -3552,7 +3574,8 @@ async def ws_endpoint(ws: WebSocket):
             mine = [heard["vec"]] if heard.get("vec") is not None else []
             window = SPEAKER_GAP_SEC if by_voice else MERGE_GAP_SEC
             gap = (t0 - len(audio) / SAMPLE_RATE - prev["t_end"]) if prev else 99
-            absorbed = (prev is not None and prev["speaker"] == speaker
+            absorbed = (not by_sentence
+                        and prev is not None and prev["speaker"] == speaker
                         and gap < window and not new_voice
                         and len(prev["text"]) < MERGE_MAX_CHARS
                         and len(text.split()) <= ABSORB_MAX_WORDS)
@@ -3576,6 +3599,11 @@ async def ws_endpoint(ws: WebSocket):
                         and prev["source"] == source
                         and gap < window
                         and len(prev["text"]) < MERGE_MAX_CHARS
+                        # By sentence, this is the whole text test: it
+                        # implies the paragraph test below, so it needs no
+                        # branch of its own there.
+                        and (not by_sentence or sentence_continues(
+                            prev["text"], text))
                         and (not new_voice if by_voice else
                              ((not looks_finished(prev["text"])
                                or continues_previous(text)
@@ -4240,6 +4268,8 @@ async def ws_endpoint(ws: WebSocket):
                         second_pass = cfg["second_pass"]
                         if second_pass == "claude" and not claude_api.ready():
                             second_pass = "local"
+                    if cfg.get("cards") in CARD_MODES:
+                        cards = cfg["cards"]
                     if "claude_when_slow" in cfg:
                         claude_when_slow = (bool(cfg["claude_when_slow"])
                                             and claude_api.ready())
@@ -4437,6 +4467,7 @@ async def ws_endpoint(ws: WebSocket):
                     if not _parakeet_unavailable:
                         asyncio.create_task(send_heard(utterance, uid))
                     voice = None
+                    meta["cards"] = cards
                     if speakers_on and speakers.ready():
                         meta["by_voice"] = True
                         long = len(utterance) >= speakers.MIN_SEC * SAMPLE_RATE

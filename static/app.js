@@ -34,6 +34,7 @@ const deviceSel = document.getElementById("device");
 const modelSel = document.getElementById("model");
 const draftSel = document.getElementById("draftModel");
 const secondSel = document.getElementById("secondPass");
+const cardsSel = document.getElementById("cards");
 const claudeSlow = document.getElementById("claudeSlow");
 const claudeSlowChk = document.getElementById("claudeSlowChk");
 const engineChip = document.getElementById("engine");
@@ -108,6 +109,7 @@ function saveSettings() {
     model: modelSel.value,
     draft: draftSel.value,
     secondPass: secondSel.value,
+    cards: cardsSel.value,
     claudeSlow: claudeSlowChk.checked,
     deviceLabel: deviceSel.selectedOptions[0]?.textContent || "",
     fontSize: fontSize.value,
@@ -133,6 +135,7 @@ if (saved.stats) { statsChk.checked = true; pipeline.classList.remove("hidden");
 if (saved.gist === false) gistChk.checked = false;
 if (saved.claudeSlow === false) claudeSlowChk.checked = false;
 if (saved.secondPass === "off") secondSel.value = "off";
+if (saved.cards === "paragraph") cardsSel.value = "paragraph";
 if (saved.speakers) speakersChk.checked = true;
 if (saved.names) namesChk.checked = speakersChk.checked = true;
 if (saved.gistCollapsed) {
@@ -403,6 +406,7 @@ function sendConfig() {
                              address: addressSel.value,
                              model: modelSel.value, draft_model: draftSel.value,
                              second_pass: secondSel.value,
+                             cards: cardsSel.value,
                              // The server ignores this when Claude is off.
                              claude_when_slow: claudeSlowChk.checked,
                              stats: statsChk.checked,
@@ -460,6 +464,7 @@ esFlavorSel.onchange = () => { sendConfig(); saveSettings(); };
 addressSel.onchange = () => { sendConfig(); saveSettings(); };
 modelSel.onchange = () => { sendConfig(); saveSettings(); };
 draftSel.onchange = () => { sendConfig(); saveSettings(); };
+cardsSel.onchange = () => { sendConfig(); saveSettings(); };
 secondSel.onchange = () => { sendConfig(); saveSettings(); };
 claudeSlowChk.onchange = () => { sendConfig(); saveSettings(); };
 deviceSel.onchange = async () => {
